@@ -128,7 +128,7 @@ impl HttpClient {
                     Some(arc) => match arc.set(x) {
                         Ok(_) => {}
                         Err(_) => {
-                            error!("alreay init");
+                            error!("already init");
                         }
                     },
                     None => {
