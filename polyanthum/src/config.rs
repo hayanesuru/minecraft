@@ -3,8 +3,7 @@ use core::net::{IpAddr, Ipv6Addr, SocketAddr};
 use hashbrown::HashMap;
 use simdutf8::basic::from_utf8;
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
-use std::io::{Error, Read as _, Write};
+use std::io::{Error, ErrorKind};
 use std::path::Path;
 
 pub struct Config {
@@ -66,45 +65,28 @@ pub fn load(conf: Option<&OsStr>) -> Result<HashMap<String, String>, Error> {
         Some(x) => Path::new(x),
         None => Path::new("polyanthum.ini"),
     };
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-    {
+    let file = match std::fs::read(path) {
         Ok(f) => f,
+        Err(ref e) if e.kind() == ErrorKind::NotFound => {
+            let def = include_bytes!("default.ini");
+            if let Err(e) = std::fs::write(path, def) {
+                error!("failed to write config file {e}");
+            }
+            return Ok(HashMap::new());
+        }
         Err(e) => {
             error!("failed to open config file {e}");
             return Err(e);
         }
     };
 
-    let mut buf = match file.metadata() {
-        Ok(t) => Vec::with_capacity(t.len() as usize),
-        _ => Vec::new(),
-    };
-
-    if let Err(e) = file.read_to_end(&mut buf) {
-        error!("failed to read config file {e}");
-        return Err(e);
-    }
-
-    let mut f = match from_utf8(&buf) {
+    let f = match from_utf8(&file) {
         Ok(f) => f,
         Err(e) => {
             error!("invalid UTF-8 config file {e}");
             return Err(Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8"));
         }
     };
-
-    if f.split_ascii_whitespace().next().is_none() {
-        f = include_str!("default.ini");
-        if let Err(e) = file.write_all(f.as_bytes()) {
-            error!("failed to write config file {e}");
-            return Ok(HashMap::new());
-        }
-    }
 
     let x = f
         .split('\n')
