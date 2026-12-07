@@ -112,6 +112,10 @@ impl HttpClient {
             cb,
         }: HasJoined,
     ) {
+        if cb.upgrade().is_none() {
+            return;
+        }
+
         let query = vec![("username", &*username), ("serverId", &*server_id)];
         let res = self
             .agent
