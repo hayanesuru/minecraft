@@ -422,13 +422,13 @@ fn handle_accept(
     let entry = nw.connections.vacant_entry();
     let k = entry.key() as u64;
     unsafe {
-        let val: libc::c_int = 1;
+        const VAL: libc::c_int = 1;
         op(
             opcode::SetSockOpt::new(
                 fd(&so),
                 libc::SOL_TCP as _,
                 libc::TCP_NODELAY as _,
-                &val as *const libc::c_int as *const libc::c_void,
+                &VAL as *const libc::c_int as *const libc::c_void,
                 4,
             )
             .build(),
