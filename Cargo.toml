@@ -39,6 +39,9 @@ haya_protocol = { registry = "hayane", path = "haya_protocol", version = "2" }
 
 uuid = { version = "1", default-features = false }
 
+[profile.dev]
+"*".opt-level = 1
+
 [profile.dev.package."minecraft_data"]
 incremental = false
 
@@ -47,3 +50,10 @@ incremental = false
 opt-level = 3
 strip = true
 debug = false
+
+[profile.release]
+lto = "fat"
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
