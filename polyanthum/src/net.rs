@@ -738,9 +738,9 @@ fn handle_has_joined(
     }
     if conn.state != NetworkState::Login(LoginState::Auth) || result < 0 {
         conn.state = NetworkState::Disconnect;
+    } else {
+        conn.state = NetworkState::Login(LoginState::Verify);
     }
-
-    conn.state = NetworkState::Login(LoginState::Verify);
     let resp = callback.resp;
     debug!("{} {:?}", resp.id, resp.name);
 
