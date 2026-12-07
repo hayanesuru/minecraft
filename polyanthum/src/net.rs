@@ -348,11 +348,7 @@ impl NetworkWorker {
                         ExtOp::Close => handle_close(self, entity, result),
                         ExtOp::CancelRecv => handle_cancel_recv(self, sq, entity, result),
                         ExtOp::CancelSend => handle_cancel_send(self, sq, entity, result),
-                        ExtOp::SetSockOpt => {
-                            if result < 0 {
-                                debug!("failed to set tcp_nodelay=1 {}", oserr(result));
-                            }
-                        }
+                        ExtOp::SetSockOpt => handle_setsockopt(self, sq, entity, result),
                         ExtOp::HasJoined => handle_has_joined(self, sq, entity, result),
                     }
                     if !cqueue::more(flags) {
@@ -436,12 +432,6 @@ fn handle_accept(
             sq,
             &mut nw.backlog,
         );
-        op(
-            opcode::RecvMulti::new(fd(&so), nw.buf.group()).build(),
-            k,
-            sq,
-            &mut nw.backlog,
-        );
     }
     let c = Connection {
         so,
@@ -451,7 +441,7 @@ fn handle_accept(
         uuid: Uuid::nil(),
         state: NetworkState::Handshake,
         send: PacketWriter::new(Vec::new()),
-        recv_op: OpData::new(k),
+        recv_op: OpData::NONE,
         send_op: OpData::NONE,
         close_op: false,
         challenge: [0; 4],
@@ -605,6 +595,33 @@ fn handle_read(
             );
             conn.send_op = OpData::new(n);
         }
+    }
+}
+
+fn handle_setsockopt(
+    nw: &mut NetworkWorker,
+    sq: &mut squeue::SubmissionQueue,
+    user_data: u64,
+    result: i32,
+) {
+    if result < 0 {
+        debug!("failed to set tcp_nodelay=1 {}", oserr(result));
+    }
+    let conn2 = match nw.connections.get_mut(user_data as usize) {
+        Some(x) => x,
+        None => {
+            warn!("invalid key entity={user_data}");
+            return;
+        }
+    };
+    unsafe {
+        op(
+            opcode::RecvMulti::new(fd(&conn2.conn.so), nw.buf.group()).build(),
+            user_data,
+            sq,
+            &mut nw.backlog,
+        );
+        conn2.conn.recv_op = OpData::new(user_data);
     }
 }
 
