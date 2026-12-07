@@ -1,3 +1,4 @@
+use crate::http::has_joined::HasJoinedCallback;
 use crate::http::{HasJoined, Task};
 use crate::net::{Connection, ExtOp, LoginState, NetworkState, ext};
 use crate::rng::WyRand;
@@ -28,6 +29,7 @@ pub struct Handler<'a> {
     pub online_mode: bool,
     pub fd: Fd,
     pub ext: &'a mut Slab<(u64, ExtOp)>,
+    pub cb: &'a mut Slab<Arc<OnceLock<HasJoinedCallback>>>,
 }
 
 #[must_use]
@@ -171,16 +173,21 @@ impl LoginHandler for Handler<'_> {
             }
         };
         let cb = Arc::new(OnceLock::new());
+        let k = self.cb.vacant_entry();
         let x = self.http.send(Task::HasJoined(HasJoined {
             username: name.to_owned().into_boxed_str(),
             server_id: dig.to_owned().into_boxed_str(),
             fd: self.fd,
-            user_data: ext(ExtOp::HasJoined, self.ext, user_data),
+            user_data: ext(ExtOp::HasJoined, self.ext, k.key() as u64),
             cb: Arc::downgrade(&cb),
+            id: self.conn.id,
+            entity: user_data,
         }));
-        self.conn.cb = Some(cb);
         self.conn.state = match x {
-            Ok(_) => NetworkState::Login(LoginState::Auth),
+            Ok(_) => {
+                k.insert(cb);
+                NetworkState::Login(LoginState::Auth)
+            }
             Err(e) => {
                 error!("{e}");
                 NetworkState::Disconnect

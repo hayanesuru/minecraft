@@ -11,6 +11,12 @@ pub struct HasJoined {
     pub profile_actions: Vec<StringTag>,
 }
 
+pub struct HasJoinedCallback {
+    pub resp: HasJoined,
+    pub entity: u64,
+    pub id: u64,
+}
+
 #[derive(Clone, Copy)]
 enum Type {
     Id,

@@ -2,13 +2,13 @@ mod buf;
 mod cancel;
 mod configuration;
 mod handshake;
-mod has_joined;
 mod login;
 mod packet;
 mod status;
 
 use crate::config::Config;
 use crate::http::Task;
+use crate::http::has_joined::HasJoinedCallback;
 use crate::net::buf::Buf;
 use crate::net::cancel::{handle_cancel_recv, handle_cancel_send, handle_close, on_close};
 use crate::net::packet::{PacketReader, PacketWriter};
@@ -54,6 +54,8 @@ pub struct NetworkWorker {
     rng: WyRand,
     http: mpsc::Sender<Task>,
     fd: Fd,
+    next_id: u64,
+    has_joined: Slab<Arc<OnceLock<HasJoinedCallback>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -79,11 +81,11 @@ struct Connection {
     name: Option<StringTag>,
     uuid: Uuid,
     challenge: [u8; 4],
-    cb: Option<Arc<OnceLock<String>>>,
     send: PacketWriter,
     recv_op: OpData,
     send_op: OpData,
     close_op: bool,
+    id: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -229,6 +231,8 @@ impl NetworkHandler {
             rng: WyRand::new(rand::Rng::next_u64(&mut r)),
             http,
             fd: Fd(ring.as_raw_fd()),
+            next_id: 0,
+            has_joined: Slab::new(),
         };
         status::create_status(&mut nw.status, nw.max_players, 0, &nw.motd, false);
         Ok(Self { ring, nw })
@@ -447,12 +451,13 @@ fn handle_accept(
         uuid: Uuid::nil(),
         state: NetworkState::Handshake,
         send: PacketWriter::new(Vec::new()),
-        cb: None,
         recv_op: OpData::new(k),
         send_op: OpData::NONE,
         close_op: false,
         challenge: [0; 4],
+        id: nw.next_id,
     };
+    nw.next_id += 1;
     let conn = ConnectionAndRecv {
         recv: PacketReader::new(Vec::new()),
         conn: c,
@@ -550,6 +555,7 @@ fn handle_read(
                     online_mode: nw.online_mode,
                     fd: nw.fd,
                     ext: &mut nw.ext,
+                    cb: &mut nw.has_joined,
                 };
                 match conn2.recv.read(s, h) {
                     Ok(_) => {}
@@ -660,7 +666,18 @@ fn handle_has_joined(
     result: i32,
 ) {
     info!("handle_has_joined");
-    let conn2 = match nw.connections.get_mut(user_data as usize) {
+    let mut cb = match nw.has_joined.try_remove(user_data as usize) {
+        Some(x) => match Arc::into_inner(x) {
+            Some(y) => y,
+            None => return,
+        },
+        None => return,
+    };
+    let callback = match cb.take() {
+        Some(x) => x,
+        None => return,
+    };
+    let conn2 = match nw.connections.get_mut(callback.entity as usize) {
         Some(x) => x,
         None => {
             warn!("invalid key entity={user_data}");
@@ -668,26 +685,16 @@ fn handle_has_joined(
         }
     };
     let conn = &mut conn2.conn;
-    if conn.state == NetworkState::Close {
+    if conn.state == NetworkState::Close || conn.id != callback.id {
         return;
     }
     if conn.state != NetworkState::Login(LoginState::Auth) || result < 0 {
         conn.state = NetworkState::Disconnect;
-    } else if let Some(cb) = conn.cb.take()
-        && let Some(inner) = Arc::into_inner(cb)
-        && let Some(profile) = inner.get()
-    {
-        match has_joined::decode(profile) {
-            Ok(x) => {
-                conn.state = NetworkState::Configuration;
-
-                debug!("{} {:?}", x.id, x.name)
-            }
-            Err(_) => conn.state = NetworkState::Disconnect,
-        }
-    } else {
-        conn.state = NetworkState::Disconnect;
     }
+
+    let resp = callback.resp;
+    debug!("{} {:?}", resp.id, resp.name);
+
     if let NetworkState::Disconnect = conn.state
         && conn.send.is_empty()
         && conn.send_op.is_none()

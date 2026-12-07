@@ -1,3 +1,6 @@
+pub mod has_joined;
+
+use crate::http::has_joined::HasJoinedCallback;
 use crate::signal::running;
 use alloc::collections::VecDeque;
 use alloc::sync::Weak;
@@ -43,7 +46,9 @@ pub struct HasJoined {
     pub server_id: Box<str>,
     pub fd: Fd,
     pub user_data: u64,
-    pub cb: Weak<OnceLock<String>>,
+    pub cb: Weak<OnceLock<HasJoinedCallback>>,
+    pub id: u64,
+    pub entity: u64,
 }
 
 impl HttpClient {
@@ -110,6 +115,8 @@ impl HttpClient {
             fd,
             user_data,
             cb,
+            id,
+            entity,
         }: HasJoined,
     ) {
         if cb.upgrade().is_none() {
@@ -126,21 +133,26 @@ impl HttpClient {
             .header(http::header::USER_AGENT, "polyanthum/0.0.0")
             .header(http::header::ACCEPT, "application/json")
             .call();
-        let result = match has_joined(res) {
-            Ok(x) => {
-                match cb.upgrade() {
-                    Some(arc) => match arc.set(x) {
-                        Ok(_) => {}
+        let result = match on_has_joined(res) {
+            Ok(x) => match has_joined::decode(&x) {
+                Ok(resp) => match cb.upgrade() {
+                    Some(arc) => match arc.set(HasJoinedCallback { resp, entity, id }) {
+                        Ok(_) => 0,
                         Err(_) => {
                             error!("already init");
+                            -libc::ECANCELED
                         }
                     },
                     None => {
                         error!("cancelled");
+                        -libc::ECANCELED
                     }
+                },
+                Err(_) => {
+                    error!("failed to parse profile {x}");
+                    -libc::EINVAL
                 }
-                0
-            }
+            },
             Err(e) => -e,
         };
         unsafe {
@@ -156,7 +168,7 @@ impl HttpClient {
     }
 }
 
-fn has_joined(res: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<String, i32> {
+fn on_has_joined(res: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<String, i32> {
     let (p, mut b) = match res {
         Ok(x) => x.into_parts(),
         Err(e) => {
