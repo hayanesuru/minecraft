@@ -83,7 +83,7 @@ struct Connection {
     send: PacketWriter,
     recv_op: OpData,
     send_op: OpData,
-    close_op: OpData,
+    close_op: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -450,7 +450,7 @@ fn handle_accept(
         cb: None,
         recv_op: OpData::new(k),
         send_op: OpData::NONE,
-        close_op: OpData::NONE,
+        close_op: false,
         challenge: [0; 4],
     };
     let conn = ConnectionAndRecv {

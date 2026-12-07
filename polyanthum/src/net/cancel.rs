@@ -23,7 +23,7 @@ pub fn handle_cancel_recv(
     let conn = &mut conn2.conn;
 
     conn.recv_op = OpData::NONE;
-    if conn.send_op.is_none() && conn.close_op.is_none() {
+    if conn.send_op.is_none() && !conn.close_op {
         let n = ext(ExtOp::Close, &mut nw.ext, user_data);
         unsafe {
             op(
@@ -33,7 +33,7 @@ pub fn handle_cancel_recv(
                 &mut nw.backlog,
             );
         }
-        conn.close_op = OpData::new(n);
+        conn.close_op = true;
     }
 }
 
@@ -55,7 +55,7 @@ pub fn handle_cancel_send(
     };
     let conn = &mut conn2.conn;
     conn.send_op = OpData::NONE;
-    if conn.recv_op.is_none() && conn.close_op.is_none() {
+    if conn.recv_op.is_none() && !conn.close_op {
         unsafe {
             let n = ext(ExtOp::Close, &mut nw.ext, user_data);
             op(
@@ -64,7 +64,7 @@ pub fn handle_cancel_send(
                 sq,
                 &mut nw.backlog,
             );
-            conn.close_op = OpData::new(n);
+            conn.close_op = true;
         }
     }
 }
@@ -97,12 +97,12 @@ pub fn on_close(
             );
         }
     }
-    if conn.recv_op.is_none() && conn.send_op.is_none() && conn.close_op.is_none() {
+    if conn.recv_op.is_none() && conn.send_op.is_none() && !conn.close_op {
         let n = ext(ExtOp::Close, e, user_data);
         unsafe {
             op(opcode::Close::new(fd(&conn.so)).build(), n, sq, backlog);
         }
-        conn.close_op = OpData::new(n);
+        conn.close_op = true;
     }
 }
 
