@@ -41,7 +41,7 @@ pub fn init() -> Result<Args, Abort> {
             },
             Short(b'i') | Long(b"ip") => match opts.value() {
                 Ok(x) => match from_utf8(x).map(|s| s.parse()) {
-                    Ok(Ok(n)) if args.port.is_none() => args.port = Some(n),
+                    Ok(Ok(n)) if args.ip.is_none() => args.ip = Some(n),
                     Ok(Ok(_)) => err!("too many argument: ip"),
                     Ok(Err(e)) => err!("parse error: ip {e}"),
                     Err(e) => err!("UTF-8 error: ip {e:?}"),
