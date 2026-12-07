@@ -60,16 +60,6 @@ pub(crate) unsafe fn memchr(needle: u8, mut ptr: *const u8, end: *const u8) -> *
         __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_set1_epi8,
     };
     unsafe {
-        // let offset = ptr.align_offset(32);
-        // if offset > 0 {
-        //     let end = ptr.add(offset).min(end);
-        //     while ptr != end {
-        //         if *ptr == needle {
-        //             return ptr;
-        //         }
-        //         ptr = ptr.add(1);
-        //     }
-        // }
         let n = _mm256_set1_epi8(needle.cast_signed());
         while ptr.add(32) <= end {
             let v = _mm256_loadu_si256(ptr.cast::<__m256i>());

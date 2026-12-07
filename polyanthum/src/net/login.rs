@@ -1,0 +1,257 @@
+use crate::http::{HasJoined, Task};
+use crate::net::{Connection, ExtOp, LoginState, NetworkState, ext};
+use crate::rng::WyRand;
+use alloc::sync::Arc;
+use haya_collection::List;
+use haya_nbt::{StringTag, Tag};
+use haya_protocol::clientbound::common::{ConfigurationDisconnect, Disconnect};
+use haya_protocol::clientbound::login::{Hello, LoginDisconnect, LoginFinished};
+use haya_protocol::profile::{GameProfileRef, PropertyMapRef};
+use haya_protocol::serverbound::{LoginHandler, cookie, login};
+use haya_protocol::{ComponentJson, ComponentRaw};
+use haya_str::HayaStr;
+use io_uring::types::Fd;
+use md5::Digest;
+use mser::{ByteArray, Utf8};
+use sha1::Sha1;
+use slab::Slab;
+use std::sync::{OnceLock, mpsc};
+use uuid::Uuid;
+
+pub struct Handler<'a> {
+    pub conn: &'a mut Connection,
+    pub rng: &'a mut WyRand,
+    pub der: &'a [u8],
+    pub key: &'a rsa::PrivateKey,
+    pub secret_key: &'a mut Option<[u8; 16]>,
+    pub http: &'a mpsc::Sender<Task>,
+    pub online_mode: bool,
+    pub fd: Fd,
+    pub ext: &'a mut Slab<(u64, ExtOp)>,
+}
+
+#[must_use]
+fn validate_name(n: &str) -> bool {
+    (3_usize..=16).contains(&n.len())
+        && n.as_bytes()
+            .iter()
+            .all(|&x| x.is_ascii_alphabetic() || x == b'_')
+}
+
+fn offline_uuid(name: &str) -> Uuid {
+    let p = "OfflinePlayer:";
+    let mut s = HayaStr::new();
+    if s.try_extend(p).is_ok() && s.try_extend(name).is_ok() {
+        let b = <md5::Md5 as md5::Digest>::digest(s.as_bytes());
+        return uuid::Builder::from_md5_bytes(b.into()).into_uuid();
+    }
+    let mut buf = String::with_capacity(p.len() + name.len());
+    buf.push_str(p);
+    buf.push_str(name);
+    let b = <md5::Md5 as md5::Digest>::digest(buf.as_bytes());
+    uuid::Builder::from_md5_bytes(b.into()).into_uuid()
+}
+
+impl LoginHandler for Handler<'_> {
+    fn hello(
+        &mut self,
+        login::Hello {
+            name,
+            profile_id: _,
+        }: login::Hello<'_>,
+    ) {
+        if self.conn.state != NetworkState::Login(LoginState::Hello) {
+            self.conn.send.write(&LoginDisconnect {
+                reason: ComponentJson(Utf8("{\"text\":\"invalid state\"}")),
+            });
+            self.conn.state = NetworkState::Disconnect;
+            return;
+        }
+        let name1 = name.0;
+        if !validate_name(name1) {
+            debug!("invalid name {name1}");
+            self.conn.send.write(&LoginDisconnect {
+                reason: ComponentJson(Utf8(
+                    "{\"translate\":\"multiplayer.disconnect.illegal_characters\"}",
+                )),
+            });
+            self.conn.state = NetworkState::Disconnect;
+            return;
+        }
+
+        self.conn.name = Some(StringTag::from_utf8(name1));
+
+        if !self.online_mode {
+            self.conn.uuid = offline_uuid(name1);
+            self.conn.state = NetworkState::Configuration;
+            self.conn.send.write(&LoginFinished {
+                game_profile: GameProfileRef {
+                    id: self.conn.uuid,
+                    name: Utf8(name1),
+                    properties: PropertyMapRef(List::Borrowed(&[])),
+                },
+                session_id: self.conn.uuid,
+            });
+            return;
+        }
+
+        self.conn.state = NetworkState::Login(LoginState::Key);
+        self.conn.challenge = (self.rng.next() as u32).to_be_bytes();
+        self.conn.send.write(&Hello {
+            server_id: Utf8(""),
+            public_key: ByteArray(self.der),
+            challenge: ByteArray(&self.conn.challenge),
+            should_authenticate: true,
+        });
+    }
+
+    fn key(
+        &mut self,
+        login::Key {
+            key_bytes,
+            encrypted_challenge,
+        }: login::Key<'_>,
+    ) {
+        if !matches!(self.conn.state, NetworkState::Login(LoginState::Key)) {
+            self.conn.send.write(&LoginDisconnect {
+                reason: ComponentJson(Utf8("{\"text\":\"invalid state\"}")),
+            });
+            self.conn.state = NetworkState::Disconnect;
+            return;
+        }
+        let name = match self.conn.name.as_deref() {
+            Some(x) => x,
+            None => {
+                self.conn.state = NetworkState::Disconnect;
+                return;
+            }
+        };
+        let mut rng = rand::rng();
+        let key = match self.key.pkcs1v15_decrypt_with_rng(&mut rng, key_bytes.0) {
+            Ok(x) => x,
+            Err(_) => {
+                self.conn.state = NetworkState::Disconnect;
+                return;
+            }
+        };
+        let challenge = match self
+            .key
+            .pkcs1v15_decrypt_with_rng(&mut rng, encrypted_challenge.0)
+        {
+            Ok(x) => x,
+            Err(_) => {
+                self.conn.state = NetworkState::Disconnect;
+                return;
+            }
+        };
+        if !challenge.as_slice().eq(&self.conn.challenge) {
+            self.conn.state = NetworkState::Disconnect;
+            return;
+        }
+        let secret_key = match key.as_array::<16>() {
+            Some(x) => *x,
+            None => {
+                self.conn.state = NetworkState::Disconnect;
+                return;
+            }
+        };
+        *self.secret_key = Some(secret_key);
+        let mut h = Sha1::new();
+        h.update(secret_key.as_slice());
+        h.update(self.der);
+        let hash = h.finalize();
+        let mut buf = [0u8; 41];
+        let dig =
+            unsafe { core::str::from_utf8_unchecked(auth_digest(&mut hash.into(), &mut buf)) };
+        let user_data = match self.conn.recv_op.get() {
+            Some(x) => x,
+            None => {
+                self.conn.state = NetworkState::Disconnect;
+                return;
+            }
+        };
+        let cb = Arc::new(OnceLock::new());
+        let x = self.http.send(Task::HasJoined(HasJoined {
+            username: name.to_owned().into_boxed_str(),
+            server_id: dig.to_owned().into_boxed_str(),
+            fd: self.fd,
+            user_data: ext(ExtOp::HasJoined, self.ext, user_data),
+            cb: Arc::downgrade(&cb),
+        }));
+        self.conn.cb = Some(cb);
+        self.conn.state = match x {
+            Ok(_) => NetworkState::Login(LoginState::Auth),
+            Err(e) => {
+                error!("{e}");
+                NetworkState::Disconnect
+            }
+        };
+    }
+
+    fn custom_query_answer(&mut self, _: login::CustomQueryAnswer<'_>) {
+        debug!("unexpected custom_query_answer");
+        self.conn.send.write(&LoginDisconnect {
+            reason: ComponentJson(Utf8("{\"text\":\"not yet implemented\"}")),
+        });
+        self.conn.state = NetworkState::Disconnect;
+    }
+
+    fn login_acknowledged(&mut self, _: login::LoginAcknowledged) {
+        self.conn.state = if self.conn.name.is_none() {
+            debug!("unexpected login_acknowledged");
+            let tag = const { StringTag::from_ascii_nonzero(b"hello is required").unwrap() };
+            self.conn.send.write(&ConfigurationDisconnect(Disconnect {
+                reason: ComponentRaw(Tag::String(tag)),
+            }));
+            NetworkState::Disconnect
+        } else {
+            NetworkState::Configuration
+        }
+    }
+
+    fn cookie_response(&mut self, _: cookie::LoginCookieResponse<'_>) {
+        debug!("unexpected cookie_response");
+        self.conn.send.write(&LoginDisconnect {
+            reason: ComponentJson(Utf8("{\"text\":\"not yet implemented\"}")),
+        });
+        self.conn.state = NetworkState::Disconnect;
+    }
+}
+
+fn auth_digest<'a>(bytes: &mut [u8; 20], b: &'a mut [u8; 41]) -> &'a [u8] {
+    if bytes.is_empty() {
+        b[0] = b'0';
+        return &b[0..1];
+    }
+    let mut i = 0;
+    if (bytes[0] & 0x80) != 0 {
+        let mut carry = true;
+        for b in bytes.iter_mut().rev() {
+            let (v, c) = (!*b).overflowing_add(carry as u8);
+            *b = v;
+            carry = c;
+        }
+        unsafe {
+            *b.get_unchecked_mut(i) = b'-';
+        }
+        i += 1;
+    }
+    let s = i;
+    for (c1, c2) in bytes.iter().map(|x| haya_str::u8_to_hex(*x)) {
+        if !(s == i && c1 == b'0') {
+            unsafe { *b.get_unchecked_mut(i) = c1 }
+            i += 1;
+        }
+        if !(s == i && c2 == b'0') {
+            unsafe { *b.get_unchecked_mut(i) = c2 }
+            i += 1;
+        }
+    }
+    if s == i {
+        unsafe {
+            *b.get_unchecked_mut(i) = b'0';
+        }
+        i += 1;
+    }
+    unsafe { b.get_unchecked(0..i) }
+}

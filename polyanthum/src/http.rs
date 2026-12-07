@@ -1,0 +1,175 @@
+use crate::signal::running;
+use alloc::collections::VecDeque;
+use alloc::sync::Weak;
+use core::time::Duration;
+use io_uring::squeue::{Entry, Flags};
+use io_uring::types::Fd;
+use io_uring::{IoUring, SubmissionQueue, opcode, squeue};
+use std::io::Error;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use ureq::Agent;
+
+fn oserr(e: i32) -> Error {
+    Error::from_raw_os_error(-e)
+}
+
+unsafe fn op(
+    mut e: Entry,
+    user_data: u64,
+    sq: &mut SubmissionQueue,
+    backlog: &mut VecDeque<Entry>,
+) {
+    e.set_user_data(user_data);
+    if !backlog.is_empty() || unsafe { sq.push(&e).is_err() } {
+        backlog.push_back(e);
+    }
+}
+
+pub struct HttpClient {
+    ring: IoUring,
+    agent: Agent,
+    has_joined: Box<str>,
+    recv: Receiver<Task>,
+    backlog: VecDeque<squeue::Entry>,
+}
+
+pub enum Task {
+    HasJoined(HasJoined),
+}
+
+pub struct HasJoined {
+    pub username: Box<str>,
+    pub server_id: Box<str>,
+    pub fd: Fd,
+    pub user_data: u64,
+    pub cb: Weak<OnceLock<String>>,
+}
+
+impl HttpClient {
+    pub fn new(has_joined: Box<str>, recv: Receiver<Task>) -> std::io::Result<Self> {
+        let agent = Agent::new_with_config(
+            Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(10)))
+                .build(),
+        );
+        Ok(Self {
+            ring: IoUring::builder().build(16)?,
+            agent,
+            has_joined,
+            recv,
+            backlog: VecDeque::new(),
+        })
+    }
+
+    pub fn run(mut self) {
+        while running() {
+            match self.recv.recv_timeout(Duration::from_millis(50)) {
+                Ok(Task::HasJoined(t)) => {
+                    self.has_joined(t);
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let (sub, mut sq, mut cq) = self.ring.split();
+            sq.sync();
+            let mut push = false;
+            while self
+                .backlog
+                .pop_front_if(|x| unsafe { sq.push(x).is_ok() })
+                .is_some()
+            {
+                push = true;
+            }
+            if push {
+                sq.sync();
+            }
+            if let Err(e) = sub.submit() {
+                error!("msg_ring submit: {e}");
+                break;
+            }
+            sq.sync();
+            cq.sync();
+            for cqe in &mut cq {
+                if cqe.result() < 0 {
+                    // if cqe.result() == -libc::EOVERFLOW {
+                    //
+                    // }
+
+                    error!("{}", oserr(cqe.result()));
+                }
+            }
+        }
+    }
+
+    fn has_joined(
+        &mut self,
+        HasJoined {
+            username,
+            server_id,
+            fd,
+            user_data,
+            cb,
+        }: HasJoined,
+    ) {
+        let query = vec![("username", &*username), ("serverId", &*server_id)];
+        let res = self
+            .agent
+            .get(&*self.has_joined)
+            .query_pairs(query)
+            .version(ureq::http::Version::HTTP_11)
+            .header(http::header::ACCEPT_CHARSET, "UTF-8")
+            .header(http::header::USER_AGENT, "polyanthum/0.0.0")
+            .header(http::header::ACCEPT, "application/json")
+            .call();
+        let result = match has_joined(res) {
+            Ok(x) => {
+                match cb.upgrade() {
+                    Some(arc) => match arc.set(x) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            error!("alreay init");
+                        }
+                    },
+                    None => {
+                        error!("cancelled");
+                    }
+                }
+                0
+            }
+            Err(e) => -e,
+        };
+        unsafe {
+            op(
+                opcode::MsgRingData::new(fd, result, user_data, None)
+                    .build()
+                    .flags(Flags::SKIP_SUCCESS),
+                0,
+                &mut self.ring.submission(),
+                &mut self.backlog,
+            )
+        };
+    }
+}
+
+fn has_joined(res: Result<http::Response<ureq::Body>, ureq::Error>) -> Result<String, i32> {
+    let (p, mut b) = match res {
+        Ok(x) => x.into_parts(),
+        Err(e) => {
+            error!("{e}");
+            return Err(libc::EIO);
+        }
+    };
+    let has_joined = match b.read_to_string() {
+        Ok(x) => x,
+        Err(e) => {
+            error!("{e}");
+            return Err(libc::EIO);
+        }
+    };
+    if p.status != http::StatusCode::OK {
+        error!("{} {}", p.status, has_joined);
+        return Err(libc::EIO);
+    }
+    Ok(has_joined)
+}
