@@ -4,6 +4,10 @@ use io_uring::{opcode, squeue};
 use slab::Slab;
 use std::os::fd::IntoRawFd;
 
+pub fn want_close(r: OpData, w: OpData) -> bool {
+    r.is_none() && !r.running() && w.is_none() && !w.running()
+}
+
 pub fn handle_cancel_recv(
     nw: &mut NetworkWorker,
     sq: &mut squeue::SubmissionQueue,
@@ -22,8 +26,8 @@ pub fn handle_cancel_recv(
     };
     let conn = &mut conn2.conn;
 
-    conn.recv_op = OpData::NONE;
-    if conn.send_op.is_none() && !conn.close_op {
+    conn.recv_op.cancel();
+    if want_close(conn.recv_op, conn.send_op) && !conn.close_op {
         let n = ext(ExtOp::Close, &mut nw.ext, user_data);
         unsafe {
             op(
@@ -54,8 +58,8 @@ pub fn handle_cancel_send(
         }
     };
     let conn = &mut conn2.conn;
-    conn.send_op = OpData::NONE;
-    if conn.recv_op.is_none() && !conn.close_op {
+    conn.send_op.cancel();
+    if want_close(conn.recv_op, conn.send_op) && !conn.close_op {
         unsafe {
             let n = ext(ExtOp::Close, &mut nw.ext, user_data);
             op(
@@ -97,7 +101,7 @@ pub fn on_close(
             );
         }
     }
-    if conn.recv_op.is_none() && conn.send_op.is_none() && !conn.close_op {
+    if want_close(conn.recv_op, conn.send_op) && !conn.close_op {
         let n = ext(ExtOp::Close, e, user_data);
         unsafe {
             op(opcode::Close::new(fd(&conn.so)).build(), n, sq, backlog);

@@ -91,14 +91,34 @@ struct Connection {
 #[derive(Clone, Copy)]
 struct OpData {
     n: u64,
+    w: bool,
 }
 
 impl OpData {
+    pub const NONE: Self = OpData {
+        n: u64::MAX,
+        w: false,
+    };
+
     pub const fn new(n: u64) -> Self {
-        Self { n }
+        Self { n, w: true }
     }
 
-    pub const NONE: Self = OpData { n: u64::MAX };
+    pub const fn cancel(&mut self) {
+        self.n = u64::MAX;
+    }
+
+    pub const fn start(&mut self) {
+        self.w = true;
+    }
+
+    pub const fn stop(&mut self) {
+        self.w = false;
+    }
+
+    pub const fn running(&self) -> bool {
+        self.w
+    }
 
     #[inline]
     #[must_use]
