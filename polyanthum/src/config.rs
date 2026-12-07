@@ -2,6 +2,7 @@ use crate::args::Args;
 use core::net::{IpAddr, Ipv6Addr, SocketAddr};
 use hashbrown::HashMap;
 use simdutf8::basic::from_utf8;
+use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{Error, Read as _, Write};
 use std::path::Path;
@@ -60,14 +61,17 @@ pub fn init(args: Args) -> Result<Config, Error> {
     })
 }
 
-pub fn load(conf: Option<&str>) -> Result<HashMap<String, String>, Error> {
-    let path = conf.unwrap_or("polyanthum.ini");
+pub fn load(conf: Option<&OsStr>) -> Result<HashMap<String, String>, Error> {
+    let path = match conf {
+        Some(x) => Path::new(x),
+        None => Path::new("polyanthum.ini"),
+    };
     let mut file = match OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(Path::new(path))
+        .open(path)
     {
         Ok(f) => f,
         Err(e) => {
