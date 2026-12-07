@@ -48,7 +48,7 @@ pub fn init(args: Args) -> Result<Config, Error> {
         None => true,
     };
     let allow_transfer = match conf.get("allow-transfer") {
-        Some(x) => x.parse().unwrap_or(true),
+        Some(x) => x.parse().unwrap_or(false),
         None => true,
     };
     Ok(Config {
