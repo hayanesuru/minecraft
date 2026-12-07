@@ -4,12 +4,11 @@ use crate::net::{Connection, ExtOp, LoginState, NetworkState, ext};
 use crate::rng::WyRand;
 use alloc::sync::Arc;
 use haya_collection::List;
-use haya_nbt::{StringTag, Tag};
-use haya_protocol::clientbound::common::{ConfigurationDisconnect, Disconnect};
+use haya_nbt::StringTag;
+use haya_protocol::ComponentJson;
 use haya_protocol::clientbound::login::{Hello, LoginDisconnect, LoginFinished};
 use haya_protocol::profile::{GameProfileRef, PropertyMapRef};
 use haya_protocol::serverbound::{LoginHandler, cookie, login};
-use haya_protocol::{ComponentJson, ComponentRaw};
 use haya_str::HayaStr;
 use io_uring::types::Fd;
 use md5::Digest;
@@ -204,16 +203,14 @@ impl LoginHandler for Handler<'_> {
     }
 
     fn login_acknowledged(&mut self, _: login::LoginAcknowledged) {
-        self.conn.state = if self.conn.name.is_none() {
-            debug!("unexpected login_acknowledged");
-            let tag = const { StringTag::from_ascii_nonzero(b"hello is required").unwrap() };
-            self.conn.send.write(&ConfigurationDisconnect(Disconnect {
-                reason: ComponentRaw(Tag::String(tag)),
-            }));
-            NetworkState::Disconnect
-        } else {
-            NetworkState::Configuration
+        if !matches!(self.conn.state, NetworkState::Login(LoginState::Switch)) {
+            self.conn.send.write(&LoginDisconnect {
+                reason: ComponentJson(Utf8("{\"text\":\"invalid state\"}")),
+            });
+            self.conn.state = NetworkState::Disconnect;
+            return;
         }
+        self.conn.state = NetworkState::Configuration;
     }
 
     fn cookie_response(&mut self, _: cookie::LoginCookieResponse<'_>) {

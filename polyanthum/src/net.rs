@@ -158,6 +158,8 @@ pub enum LoginState {
     Hello,
     Key,
     Auth,
+    Verify,
+    Switch,
 }
 
 fn fd(s: &TcpStream) -> Fd {
@@ -525,66 +527,75 @@ fn handle_read(
     if let Some(group) = cqueue::buffer_select(flags)
         && result >= 0
     {
-        let s = unsafe { nw.buf.get(group as usize, result as usize) };
-        match conn.state {
-            NetworkState::Handshake => {
-                let h = handshake::Handler {
-                    state: &mut conn.state,
-                    allow_transfer: nw.allow_transfer,
-                };
-                match conn2.recv.read(s, h) {
-                    Ok(_) => {}
-                    Err(_) => {
-                        debug!("protocol error");
-                        conn.state = NetworkState::Close;
-                    }
-                };
-            }
-            NetworkState::Status => {
-                let h = status::Handler {
-                    w: &mut conn.send,
-                    status: &nw.status,
-                };
-                match conn2.recv.read(s, h) {
-                    Ok(_) => {}
-                    Err(_) => {
-                        debug!("protocol error");
-                        conn.state = NetworkState::Close
-                    }
-                };
-            }
-            NetworkState::Login(..) => {
-                let mut secret_key = None;
-                let h = login::Handler {
-                    conn,
-                    rng: &mut nw.rng,
-                    der: &nw.der,
-                    key: &nw.key,
-                    secret_key: &mut secret_key,
-                    http: &nw.http,
-                    online_mode: nw.online_mode,
-                    fd: nw.fd,
-                    ext: &mut nw.ext,
-                    cb: &mut nw.has_joined,
-                };
-                match conn2.recv.read(s, h) {
-                    Ok(_) => {}
-                    Err(_) => {
-                        debug!("protocol error");
-                        conn.state = NetworkState::Close
-                    }
-                };
-                if let Some(k) = secret_key {
-                    conn2.recv.enable_encryption(k);
-                    conn.send.enable_encryption(k);
+        let mut s = unsafe { nw.buf.get(group as usize, result as usize) };
+        loop {
+            let prev = conn.state;
+            match conn.state {
+                NetworkState::Handshake => {
+                    let h = handshake::Handler {
+                        state: &mut conn.state,
+                        allow_transfer: nw.allow_transfer,
+                    };
+                    match conn2.recv.read(s, h) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            debug!("protocol error");
+                            conn.state = NetworkState::Close;
+                        }
+                    };
                 }
+                NetworkState::Status => {
+                    let h = status::Handler {
+                        w: &mut conn.send,
+                        status: &nw.status,
+                    };
+                    match conn2.recv.read(s, h) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            debug!("protocol error");
+                            conn.state = NetworkState::Close
+                        }
+                    };
+                }
+                NetworkState::Login(..) => {
+                    let mut secret_key = None;
+                    let h = login::Handler {
+                        conn,
+                        rng: &mut nw.rng,
+                        der: &nw.der,
+                        key: &nw.key,
+                        secret_key: &mut secret_key,
+                        http: &nw.http,
+                        online_mode: nw.online_mode,
+                        fd: nw.fd,
+                        ext: &mut nw.ext,
+                        cb: &mut nw.has_joined,
+                    };
+                    match conn2.recv.read(s, h) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            debug!("protocol error");
+                            conn.state = NetworkState::Close
+                        }
+                    };
+                    if let Some(k) = secret_key {
+                        conn2.recv.enable_encryption(k);
+                        conn.send.enable_encryption(k);
+                    }
+                }
+                NetworkState::Configuration => {
+                    conn.state = NetworkState::Close;
+                }
+                NetworkState::Play => {}
+                NetworkState::Disconnect => {}
+                NetworkState::Close => {}
             }
-            NetworkState::Configuration => {
-                conn.state = NetworkState::Close;
+            if prev != conn.state {
+                s = &mut [];
+                continue;
+            } else {
+                break;
             }
-            NetworkState::Play => {}
-            NetworkState::Disconnect => {}
-            NetworkState::Close => {}
         }
         unsafe {
             nw.buf.add(group);
@@ -729,6 +740,7 @@ fn handle_has_joined(
         conn.state = NetworkState::Disconnect;
     }
 
+    conn.state = NetworkState::Login(LoginState::Verify);
     let resp = callback.resp;
     debug!("{} {:?}", resp.id, resp.name);
 
@@ -759,6 +771,7 @@ fn handle_has_joined(
 
 trait H {
     fn handle(&mut self, packet: &[u8]) -> core::result::Result<(), mser::Error>;
+    fn can_read(&self) -> bool;
 }
 
 impl H for handshake::Handler<'_> {
@@ -768,16 +781,28 @@ impl H for handshake::Handler<'_> {
             mser::Reader::new(packet),
         )
     }
+
+    fn can_read(&self) -> bool {
+        matches!(*self.state, NetworkState::Handshake)
+    }
 }
 
 impl H for status::Handler<'_, '_> {
     fn handle(&mut self, packet: &[u8]) -> core::result::Result<(), mser::Error> {
         <Self as haya_protocol::serverbound::StatusHandler>::handle(self, mser::Reader::new(packet))
     }
+
+    fn can_read(&self) -> bool {
+        true
+    }
 }
 
 impl H for login::Handler<'_> {
     fn handle(&mut self, packet: &[u8]) -> core::result::Result<(), mser::Error> {
         <Self as haya_protocol::serverbound::LoginHandler>::handle(self, mser::Reader::new(packet))
+    }
+
+    fn can_read(&self) -> bool {
+        matches!(self.conn.state, NetworkState::Login(..))
     }
 }

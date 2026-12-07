@@ -45,6 +45,9 @@ impl PacketReader {
                 Ok(x) => x as usize,
                 Err(_) => break slice.len() - rest.len(),
             };
+            if !h.can_read() {
+                break slice.len() - rest.len();
+            }
             let Ok(f) = r.read_slice(len) else {
                 break slice.len() - rest.len();
             };
