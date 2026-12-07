@@ -121,13 +121,13 @@ fn map_val(n: &str) -> String {
     let mut end = 0;
     let mut iter = n.match_indices('\\');
     while let Some((start, _)) = iter.next() {
-        let a = match n.as_bytes().get(start) {
-            Some(x) => *x,
+        let e = match n.as_bytes().get(start + 1) {
+            Some(a) => *a,
             None => continue,
         };
-        let b0 = match a {
-            b'n' => "\n",
+        let repl = match e {
             b'r' => "\r",
+            b'n' => "\n",
             b't' => "\t",
             b'0' => "\0",
             b'"' => "\"",
@@ -139,11 +139,10 @@ fn map_val(n: &str) -> String {
             }
             _ => continue,
         };
-        result.push_str(unsafe { n.get_unchecked(end..start) });
-        result.push_str(b0);
-        end = 2 + start;
+        result.push_str(&n[end..start]);
+        result.push_str(repl);
+        end = start + 2;
     }
-    result.push_str(unsafe { n.get_unchecked(end..) });
-    result.shrink_to_fit();
+    result.push_str(&n[end..]);
     result
 }
