@@ -36,7 +36,7 @@ fn validate_name(n: &str) -> bool {
     (3_usize..=16).contains(&n.len())
         && n.as_bytes()
             .iter()
-            .all(|&x| x.is_ascii_alphabetic() || x == b'_')
+            .all(|&x| x.is_ascii_alphanumeric() || x == b'_')
 }
 
 fn offline_uuid(name: &str) -> Uuid {
