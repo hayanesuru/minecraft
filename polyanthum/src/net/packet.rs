@@ -72,8 +72,11 @@ impl PacketReader {
 pub struct PacketWriter {
     key: Option<Key>,
     iv: [u8; 16],
+    /// Bytes handed out by `flush`; never modified while a send is pending.
     buf: Vec<u8>,
     pos: usize,
+    /// Bytes written since the last `flush`.
+    next: Vec<u8>,
 }
 
 impl PacketWriter {
@@ -83,6 +86,7 @@ impl PacketWriter {
             iv: [0u8; 16],
             buf,
             pos: 0,
+            next: Vec::new(),
         }
     }
 
@@ -97,29 +101,35 @@ impl PacketWriter {
         let d_len = data.len_s();
         let f = V21(d_len as u32 + i_len as u32);
         let f_len = f.len_s();
-        let start = self.buf.len();
-        self.buf.reserve(d_len + f_len + i_len);
+        let start = self.next.len();
+        self.next.reserve(d_len + f_len + i_len);
         unsafe {
-            write_unchecked(self.buf.as_mut_ptr().add(self.buf.len()), &f);
-            self.buf.set_len(self.buf.len() + f_len);
-            write_unchecked(self.buf.as_mut_ptr().add(self.buf.len()), &i);
-            self.buf.set_len(self.buf.len() + i_len);
-            write_unchecked(self.buf.as_mut_ptr().add(self.buf.len()), data);
-            self.buf.set_len(self.buf.len() + d_len);
+            write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &f);
+            self.next.set_len(self.next.len() + f_len);
+            write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &i);
+            self.next.set_len(self.next.len() + i_len);
+            write_unchecked(self.next.as_mut_ptr().add(self.next.len()), data);
+            self.next.set_len(self.next.len() + d_len);
         }
         if let Some(enc) = &self.key {
-            enc.encode(&mut self.iv, unsafe { self.buf.get_unchecked_mut(start..) });
+            enc.encode(&mut self.iv, unsafe {
+                self.next.get_unchecked_mut(start..)
+            });
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pos == self.buf.len()
+        self.pos == self.buf.len() && self.next.is_empty()
     }
 
+    /// Returns the bytes to send next. The returned memory stays valid and
+    /// unchanged until the following `flush`, so call it only when no send
+    /// is pending.
     pub fn flush(&mut self) -> &[u8] {
         if self.buf.len() == self.pos {
             self.buf.clear();
             self.pos = 0;
+            core::mem::swap(&mut self.buf, &mut self.next);
         }
         unsafe { self.buf.get_unchecked(self.pos..) }
     }

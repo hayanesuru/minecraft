@@ -45,6 +45,7 @@ pub struct NetworkHandler {
 
 pub struct NetworkWorker {
     listener: TcpListener,
+    accept_retry: bool,
     backlog: VecDeque<squeue::Entry>,
     connections: Slab<ConnectionAndRecv>,
     buf: Buf,
@@ -242,6 +243,7 @@ impl NetworkHandler {
         };
         let mut nw = NetworkWorker {
             listener,
+            accept_retry: false,
             backlog,
             connections: Slab::with_capacity(4096),
             buf,
@@ -313,12 +315,15 @@ impl NetworkWorker {
             op(
                 opcode::Timeout::new(&timespec)
                     .flags(TimeoutFlags::REALTIME | TimeoutFlags::ABS)
-                    .count(1)
                     .build(),
                 TICK,
                 sq,
                 &mut self.backlog,
             )
+        }
+        if self.accept_retry {
+            self.accept_retry = false;
+            accept(self, sq);
         }
 
         let mut ready = false;
@@ -405,20 +410,29 @@ impl NetworkWorker {
     }
 }
 
+fn accept(nw: &mut NetworkWorker, sq: &mut squeue::SubmissionQueue) {
+    unsafe {
+        op(
+            opcode::AcceptMulti::new(Fd(nw.listener.as_raw_fd())).build(),
+            LISTENER,
+            sq,
+            &mut nw.backlog,
+        )
+    }
+}
+
 fn handle_accept(
     nw: &mut NetworkWorker,
     sq: &mut squeue::SubmissionQueue,
     result: i32,
     flags: u32,
 ) {
-    if result >= 0 && !cqueue::more(flags) {
-        unsafe {
-            op(
-                opcode::AcceptMulti::new(Fd(nw.listener.as_raw_fd())).build(),
-                LISTENER,
-                sq,
-                &mut nw.backlog,
-            )
+    if !cqueue::more(flags) {
+        if result >= 0 {
+            accept(nw, sq);
+        } else {
+            // retry on the next tick so persistent errors such as EMFILE back off
+            nw.accept_retry = true;
         }
     }
     if result == -libc::EBUSY {

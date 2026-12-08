@@ -1,6 +1,6 @@
 use crate::http::has_joined::HasJoinedCallback;
 use crate::http::{HasJoined, Task};
-use crate::net::{Connection, ExtOp, LoginState, NetworkState, ext};
+use crate::net::{Connection, EXT, ExtOp, LoginState, NetworkState, ext};
 use crate::rng::WyRand;
 use alloc::sync::Arc;
 use haya_collection::List;
@@ -107,6 +107,18 @@ impl LoginHandler for Handler<'_> {
             return;
         }
 
+        // replaced by the authenticated profile once the session server responds
+        self.conn.profile = Some(GameProfile {
+            name: StringTag::from_utf8(name1),
+            id: Uuid::nil(),
+            properties: PropertyMap(Vec::new()),
+            patch: PlayerSkinPatch {
+                texture: None,
+                cape: None,
+                elytra: None,
+                model: None,
+            },
+        });
         self.conn.state = NetworkState::Login(LoginState::Key);
         self.conn.challenge = (self.rng.next() as u32).to_be_bytes();
         self.conn.send.write(&Hello {
@@ -184,11 +196,12 @@ impl LoginHandler for Handler<'_> {
         };
         let cb = Arc::new(OnceLock::new());
         let k = self.cb.vacant_entry();
+        let op = ext(ExtOp::HasJoined, self.ext, k.key() as u64);
         let x = self.http.send(Task::HasJoined(HasJoined {
             username: name.to_owned().into_boxed_str(),
             server_id: dig.to_owned().into_boxed_str(),
             fd: self.fd,
-            user_data: ext(ExtOp::HasJoined, self.ext, k.key() as u64),
+            user_data: op,
             cb: Arc::downgrade(&cb),
             id: self.conn.id,
             entity: user_data,
@@ -200,6 +213,7 @@ impl LoginHandler for Handler<'_> {
             }
             Err(e) => {
                 error!("{e}");
+                let _ = self.ext.try_remove((op & !EXT) as usize);
                 NetworkState::Disconnect
             }
         };
