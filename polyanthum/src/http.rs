@@ -1,7 +1,7 @@
 pub mod has_joined;
 
 use crate::http::has_joined::HasJoinedCallback;
-use crate::signal::running;
+use crate::signal::{running, stop};
 use alloc::collections::VecDeque;
 use alloc::sync::Weak;
 use core::time::Duration;
@@ -35,6 +35,12 @@ pub struct HttpClient {
     has_joined: Box<str>,
     recv: Receiver<Task>,
     backlog: VecDeque<squeue::Entry>,
+}
+
+impl Drop for HttpClient {
+    fn drop(&mut self) {
+        stop();
+    }
 }
 
 pub enum Task {
