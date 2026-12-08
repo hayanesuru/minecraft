@@ -18,9 +18,14 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::net::{Ipv6Addr, SocketAddr};
 use core::time::Duration;
+use haya_collection::List;
 use haya_nbt::StringTag;
+use haya_protocol::ComponentJson;
+use haya_protocol::clientbound::login::{LoginDisconnect, LoginFinished};
+use haya_protocol::profile::{GameProfileRef, PropertyMapRef, PropertyRef};
 use io_uring::types::{Fd, TimeoutFlags, Timespec};
 use io_uring::{IoUring, Submitter, cqueue, opcode, squeue};
+use mser::Utf8;
 use slab::Slab;
 use std::io::{Error, Result};
 use std::net::{TcpListener, TcpStream};
@@ -158,7 +163,6 @@ pub enum LoginState {
     Hello,
     Key,
     Auth,
-    Verify,
     Switch,
 }
 
@@ -725,10 +729,11 @@ fn handle_has_joined(
         Some(x) => x,
         None => return,
     };
-    let conn2 = match nw.connections.get_mut(callback.entity as usize) {
+    let entity = callback.entity;
+    let conn2 = match nw.connections.get_mut(entity as usize) {
         Some(x) => x,
         None => {
-            warn!("invalid key entity={user_data}");
+            warn!("invalid key entity={entity}");
             return;
         }
     };
@@ -736,13 +741,43 @@ fn handle_has_joined(
     if conn.state == NetworkState::Close || conn.id != callback.id {
         return;
     }
-    if conn.state != NetworkState::Login(LoginState::Auth) || result < 0 {
-        conn.state = NetworkState::Disconnect;
-    } else {
-        conn.state = NetworkState::Login(LoginState::Verify);
+    match callback.resp {
+        Some(resp) if result >= 0 && conn.state == NetworkState::Login(LoginState::Auth) => {
+            debug!("{} {:?}", resp.id, resp.name);
+            let properties = resp
+                .properties
+                .0
+                .iter()
+                .map(|x| PropertyRef {
+                    name: Utf8(&x.name),
+                    value: Utf8(&x.value),
+                    signature: x.signature.as_deref().map(Utf8),
+                })
+                .collect::<Vec<_>>();
+            conn.uuid = resp.id;
+            conn.send.write(&LoginFinished {
+                game_profile: GameProfileRef {
+                    id: resp.id,
+                    name: Utf8(&resp.name),
+                    properties: PropertyMapRef(List::Borrowed(&properties)),
+                },
+                session_id: resp.id,
+            });
+            conn.name = Some(resp.name);
+            conn.state = NetworkState::Login(LoginState::Switch);
+        }
+        _ => {
+            debug!("authentication failed entity={entity} {}", oserr(result));
+            if conn.state == NetworkState::Login(LoginState::Auth) {
+                conn.send.write(&LoginDisconnect {
+                    reason: ComponentJson(Utf8(
+                        "{\"translate\":\"multiplayer.disconnect.unverified_username\"}",
+                    )),
+                });
+            }
+            conn.state = NetworkState::Disconnect;
+        }
     }
-    let resp = callback.resp;
-    debug!("{} {:?}", resp.id, resp.name);
 
     if let NetworkState::Disconnect = conn.state
         && conn.send.is_empty()
@@ -751,12 +786,12 @@ fn handle_has_joined(
         conn.state = NetworkState::Close;
     }
     if let NetworkState::Close = conn.state {
-        on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
+        on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, entity);
         return;
     }
     if !conn.send.is_empty() && conn.send_op.is_none() {
         unsafe {
-            let n = ext(ExtOp::Send, &mut nw.ext, user_data);
+            let n = ext(ExtOp::Send, &mut nw.ext, entity);
             let buf = conn.send.flush();
             op(
                 opcode::Send::new(fd(&conn.so), buf.as_ptr(), buf.len() as u32).build(),

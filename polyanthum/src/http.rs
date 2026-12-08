@@ -133,27 +133,28 @@ impl HttpClient {
             .header(http::header::USER_AGENT, "polyanthum/0.0.0")
             .header(http::header::ACCEPT, "application/json")
             .call();
-        let result = match on_has_joined(res) {
+        let (resp, result) = match on_has_joined(res) {
             Ok(x) => match has_joined::decode(&x) {
-                Ok(resp) => match cb.upgrade() {
-                    Some(arc) => match arc.set(HasJoinedCallback { resp, entity, id }) {
-                        Ok(_) => 0,
-                        Err(_) => {
-                            error!("already init");
-                            -libc::ECANCELED
-                        }
-                    },
-                    None => {
-                        error!("cancelled");
-                        -libc::ECANCELED
-                    }
-                },
+                Ok(resp) => (Some(resp), 0),
                 Err(_) => {
                     error!("failed to parse profile {x}");
-                    -libc::EINVAL
+                    (None, -libc::EINVAL)
                 }
             },
-            Err(e) => -e,
+            Err(e) => (None, -e),
+        };
+        let result = match cb.upgrade() {
+            Some(arc) => match arc.set(HasJoinedCallback { resp, entity, id }) {
+                Ok(_) => result,
+                Err(_) => {
+                    error!("already init");
+                    -libc::ECANCELED
+                }
+            },
+            None => {
+                error!("cancelled");
+                -libc::ECANCELED
+            }
         };
         unsafe {
             op(
