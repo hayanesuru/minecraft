@@ -11,12 +11,10 @@ mod long_array;
 mod number;
 mod string;
 mod stringify;
-mod unicode;
 
 use self::byte_array::ByteArray;
 use self::int_array::IntArray;
 use self::long_array::LongArray;
-pub use self::unicode::{character, name};
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;

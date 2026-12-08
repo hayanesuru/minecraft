@@ -15,8 +15,3 @@ impl PacketType for minecraft_data::serverbound_status {}
 impl PacketType for minecraft_data::serverbound_configuration {}
 impl PacketType for minecraft_data::serverbound_login {}
 impl PacketType for minecraft_data::serverbound_play {}
-
-#[inline]
-pub fn packet_id<R: PacketType, T: Id<T = R> + ?Sized>(_: &T) -> R {
-    T::ID
-}

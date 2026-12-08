@@ -1,0 +1,62 @@
+[package]
+name = "polyanthum"
+version = "0.0.0"
+authors.workspace = true
+readme = "README.md"
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "server"
+
+[dependencies]
+mser = { workspace = true }
+mser_macro = { workspace = true }
+minecraft_data = { workspace = true }
+haya_ecs = { workspace = true }
+haya_protocol = { workspace = true }
+haya_collection = { workspace = true }
+haya_str = { workspace = true }
+haya_nbt = { workspace = true }
+
+itoa = "1"
+ryu = "1"
+simdutf8 = "0"
+uuid = "1"
+slab = "0"
+log = { version = "0", features = [
+    "release_max_level_info",
+    "max_level_debug",
+] }
+libc = "0"
+parking_lot = "0"
+equivalent = "1"
+rand_core = { version = "0.10.1" }
+miniz_oxide = { version = "0", features = ["simd", "std"] }
+hashbrown = "0"
+bumpalo = "3"
+memmap2 = "0"
+thread-priority = "3"
+
+simd-adler32 = "0"
+mimalloc = "0"
+getargs = "0"
+md-5 = "0"
+base64 = "0"
+sha1 = "0"
+io-uring = { version = "0", features = ["io_safety"] }
+rsa = { version = "0.10.0-rc.20", features = ["pkcs1v15", "sha1"] }
+
+rand = "0"
+ureq = "3"
+http = "1"
+chacha20 = { version = "0", features = ["rng"], default-features = false }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0", features = [
+    "Win32_System_Console",
+    "Win32_Foundation",
+    "Win32_System_Time",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+] }

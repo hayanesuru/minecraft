@@ -160,6 +160,24 @@ impl ListTag {
             Self::Compound(items) => ListInfo(TagType::Compound, items.len() as _),
         }
     }
+
+    pub fn shrink_to_fit(&mut self) {
+        match self {
+            Self::None => (),
+            Self::Byte(items) => items.shrink_to_fit(),
+            Self::Short(items) => items.shrink_to_fit(),
+            Self::Int(items) => items.shrink_to_fit(),
+            Self::Long(items) => items.shrink_to_fit(),
+            Self::Float(items) => items.shrink_to_fit(),
+            Self::Double(items) => items.shrink_to_fit(),
+            Self::String(items) => items.shrink_to_fit(),
+            Self::ByteArray(items) => items.shrink_to_fit(),
+            Self::IntArray(items) => items.shrink_to_fit(),
+            Self::LongArray(items) => items.shrink_to_fit(),
+            Self::List(items) => items.shrink_to_fit(),
+            Self::Compound(items) => items.shrink_to_fit(),
+        }
+    }
 }
 
 impl ListInfo {

@@ -12,6 +12,7 @@ members = [
     "mser",
     "mser_macro",
     "haya_str",
+    "polyanthum",
 ]
 resolver = "3"
 
@@ -27,19 +28,42 @@ publish = ["hayane"]
 mser = { registry = "hayane", path = "mser", version = "4.1", default-features = false }
 mser_macro = { registry = "hayane", path = "mser_macro", version = "4.1", default-features = false }
 minecraft_data = { registry = "hayane", path = "minecraft_data", version = "4.2", default-features = false }
+haya_ecs = { registry = "hayane", path = "haya_ecs", version = "1" }
 haya_nbt = { registry = "hayane", path = "haya_nbt", version = "3" }
 haya_str = { registry = "hayane", path = "haya_str", version = "1" }
 haya_ident = { registry = "hayane", path = "haya_ident", version = "2" }
 haya_mutf8 = { registry = "hayane", path = "haya_mutf8", version = "1" }
 haya_math = { registry = "hayane", path = "haya_math", version = "2", default-features = false }
 haya_collection = { registry = "hayane", path = "haya_collection", version = "2" }
+haya_protocol = { registry = "hayane", path = "haya_protocol", version = "2" }
+
 uuid = { version = "1", default-features = false }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.build-override]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
 
 [profile.dev.package."minecraft_data"]
 incremental = false
 
 [profile.dev.package."mser_macro"]
 incremental = false
-opt-level = 3
+opt-level = 2
 strip = true
 debug = false
+
+[profile.dev.package."polyanthum"]
+opt-level = 0
+
+[profile.release]
+lto = "fat"
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

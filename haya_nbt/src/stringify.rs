@@ -217,21 +217,7 @@ unsafe fn decode(n: &mut Reader, max_depth: usize) -> Result<CompoundTag, Error>
             on_end = false;
             match &mut bl {
                 Bl::C(compound) => compound.shrink_to_fit(),
-                Bl::L(list) => match list {
-                    ListTag::List(x) => x.shrink_to_fit(),
-                    ListTag::Compound(x) => x.shrink_to_fit(),
-                    ListTag::String(x) => x.shrink_to_fit(),
-                    ListTag::Int(x) => x.shrink_to_fit(),
-                    ListTag::Double(x) => x.shrink_to_fit(),
-                    ListTag::Byte(x) => x.shrink_to_fit(),
-                    ListTag::Short(x) => x.shrink_to_fit(),
-                    ListTag::Long(x) => x.shrink_to_fit(),
-                    ListTag::Float(x) => x.shrink_to_fit(),
-                    ListTag::ByteArray(x) => x.shrink_to_fit(),
-                    ListTag::IntArray(x) => x.shrink_to_fit(),
-                    ListTag::LongArray(x) => x.shrink_to_fit(),
-                    ListTag::None => (),
-                },
+                Bl::L(list) => list.shrink_to_fit(),
             }
             match (blocks.last_mut(), bl) {
                 (Some(Bl::C(c)), bl2) => match names[..] {
@@ -594,7 +580,7 @@ fn escape_quoted(n: &mut Reader) -> Result<char, Error> {
                 if !n.end_from(ptr) {
                     let name = from_utf8_unchecked(n.read_slice_from(ptr)).trim_ascii();
                     n.advance(1);
-                    if let Some(x) = crate::unicode::character(name) {
+                    if let Some(x) = unicode_names2::character(name) {
                         Ok(x)
                     } else {
                         Err(Error)
