@@ -422,10 +422,12 @@ fn handle_accept(
     if !cqueue::more(flags) {
         if result >= 0 {
             accept(nw, sq);
-        } else if matches!(
+        } else if !matches!(
             -result,
-            libc::EBUSY | libc::EMFILE | libc::ENFILE | libc::ECONNABORTED
+            libc::EBADF | libc::ENOTSOCK | libc::EINVAL | libc::EFAULT | libc::ECANCELED
         ) {
+            // resource exhaustion and pending network errors are transient;
+            // retry on the next tick instead of immediately
             nw.accept_retry = true;
         }
     }
