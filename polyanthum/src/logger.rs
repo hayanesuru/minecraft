@@ -71,16 +71,27 @@ pub fn init() -> Handle {
 
 fn run(log: Arc<Mutex<Vec<u8>>>) {
     while running() {
-        std::thread::sleep(core::time::Duration::from_millis(100));
-        let mut l = log.lock();
-        if !l.is_empty() {
+        let mut take = {
+            let mut l = log.lock();
+            core::mem::take(&mut *l)
+        };
+        if !take.is_empty() {
             let mut out = std::io::stdout().lock();
-            if let Err(e) = out.write_all(l.as_slice()) {
+            if let Err(e) = out.write_all(take.as_slice()) {
                 panic!("failed to print log: {e}");
             }
-            l.clear();
+            drop(out);
+            take.clear();
         }
-        drop(l);
+        {
+            let mut l = log.lock();
+            if l.is_empty() {
+                *l = take;
+            } else {
+                continue;
+            }
+        }
+        std::thread::sleep(core::time::Duration::from_millis(100));
     }
 }
 
