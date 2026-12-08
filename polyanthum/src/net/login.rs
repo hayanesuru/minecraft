@@ -201,7 +201,7 @@ impl LoginHandler for Handler<'_> {
             fd: self.fd,
             user_data: op,
             cb: Arc::downgrade(&cb),
-            id: self.conn.id,
+            id: self.conn.unique_id,
         }));
         self.conn.state = match x {
             Ok(_) => {

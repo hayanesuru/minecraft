@@ -88,7 +88,7 @@ struct Connection {
     send: PacketWriter,
     recv_op: OpData,
     send_op: OpData,
-    id: u64,
+    unique_id: u64,
     has_joined: Option<Arc<OnceLock<HasJoinedCallback>>>,
 }
 
@@ -488,7 +488,7 @@ fn handle_accept(
         recv_op: OpData::NONE,
         send_op: OpData::NONE,
         challenge: [0; 4],
-        id: nw.next_id,
+        unique_id: nw.next_id,
         has_joined: None,
     };
     nw.next_id += 1;
@@ -760,7 +760,7 @@ fn handle_has_joined(
         },
         None => return,
     };
-    if conn.state == NetworkState::Close || conn.id != cb.id {
+    if conn.state == NetworkState::Close || conn.unique_id != cb.id {
         return;
     }
 
