@@ -133,29 +133,34 @@ impl HttpClient {
             id,
         }: HasJoined,
     ) {
-        if cb.upgrade().is_none() {
-            return;
-        }
+        let res = if cb.upgrade().is_some() {
+            let query = vec![("username", &*username), ("serverId", &*server_id)];
+            let x = self
+                .agent
+                .get(&*self.has_joined)
+                .query_pairs(query)
+                .version(ureq::http::Version::HTTP_11)
+                .header(http::header::ACCEPT_CHARSET, "UTF-8")
+                .header(http::header::USER_AGENT, "polyanthum/0.0.0")
+                .header(http::header::ACCEPT, "application/json")
+                .call();
+            match on_has_joined(x) {
+                Ok(s) => (Some(s), 0),
+                Err(e) => (None, e),
+            }
+        } else {
+            (None, libc::ECANCELED)
+        };
 
-        let query = vec![("username", &*username), ("serverId", &*server_id)];
-        let res = self
-            .agent
-            .get(&*self.has_joined)
-            .query_pairs(query)
-            .version(ureq::http::Version::HTTP_11)
-            .header(http::header::ACCEPT_CHARSET, "UTF-8")
-            .header(http::header::USER_AGENT, "polyanthum/0.0.0")
-            .header(http::header::ACCEPT, "application/json")
-            .call();
-        let (resp, result1) = match on_has_joined(res) {
-            Ok(x) => match has_joined::decode(&x) {
+        let (resp, result1) = match res {
+            (Some(x), _) => match has_joined::decode(&x) {
                 Ok(resp) => (Some(resp), 0),
                 Err(_) => {
                     error!("failed to parse profile {x}");
                     (None, -libc::EINVAL)
                 }
             },
-            Err(e) => (None, -e),
+            (None, e) => (None, -e),
         };
         let result = match cb.upgrade() {
             Some(arc) => match arc.set(HasJoinedCallback { resp, id }) {
