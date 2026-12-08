@@ -319,7 +319,25 @@ impl NetworkWorker {
 
         let mut ready = false;
         loop {
-            sq.sync();
+            // drain deferred ops in order before waiting, including those
+            // left by the previous tick, so none wait behind unrelated I/O
+            loop {
+                sq.sync();
+                while self
+                    .backlog
+                    .pop_front_if(|x| unsafe { sq.push(x).is_ok() })
+                    .is_some()
+                {}
+                sq.sync();
+                if self.backlog.is_empty() {
+                    break;
+                }
+                // queue full, let the kernel consume it to make room
+                match sub.submit() {
+                    Ok(n) if n > 0 => (),
+                    _ => break,
+                }
+            }
             // get events require 1
             match sub.submit_and_wait(1) {
                 Ok(0) => (),
@@ -336,17 +354,6 @@ impl NetworkWorker {
                     stop();
                     return;
                 }
-            }
-            let mut push = false;
-            while self
-                .backlog
-                .pop_front_if(|x| unsafe { sq.push(x).is_ok() })
-                .is_some()
-            {
-                push = true;
-            }
-            if push {
-                sq.sync();
             }
             cq.sync();
             for entry in &mut *cq {
