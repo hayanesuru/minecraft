@@ -29,8 +29,8 @@ pub fn init() -> Result<Args, Abort> {
         .collect::<Box<_>>();
 
     let mut opts = Options::new(args_os.iter().map(|x| &**x));
-    while let Ok(Some(opt)) = opts.next_opt() {
-        match opt {
+    while let Ok(Some(o)) = opts.next_opt() {
+        match o {
             Short(b'p') | Long(b"port") => match opts.value() {
                 Ok(n) => match u16::from_ascii_bytes(n) {
                     Ok(p) if args.port.is_none() => args.port = Some(p),
@@ -73,7 +73,12 @@ pub fn init() -> Result<Args, Abort> {
             Long(x) => err!("unknown argument: {}", String::from_utf8_lossy(x)),
         }
     }
-
+    if let Some(pos) = opts.positionals().next() {
+        err!(
+            "unexpected positional argument: {}",
+            String::from_utf8_lossy(pos)
+        );
+    }
     if args.conf.is_none() {
         let path = var_os("polyanthum.config");
         if let Some(x) = path {
