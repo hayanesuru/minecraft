@@ -133,7 +133,7 @@ impl HttpClient {
             .header(http::header::USER_AGENT, "polyanthum/0.0.0")
             .header(http::header::ACCEPT, "application/json")
             .call();
-        let (resp, result) = match on_has_joined(res) {
+        let (resp, result1) = match on_has_joined(res) {
             Ok(x) => match has_joined::decode(&x) {
                 Ok(resp) => (Some(resp), 0),
                 Err(_) => {
@@ -145,7 +145,7 @@ impl HttpClient {
         };
         let result = match cb.upgrade() {
             Some(arc) => match arc.set(HasJoinedCallback { resp, entity, id }) {
-                Ok(_) => result,
+                Ok(_) => result1,
                 Err(_) => {
                     error!("already init");
                     -libc::ECANCELED
