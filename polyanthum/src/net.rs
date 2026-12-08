@@ -205,15 +205,8 @@ impl NetworkHandler {
             .dontfork()
             .build(4096)?;
         let buf = Buf::new(512)?;
-        let mut backlog = VecDeque::with_capacity(4096);
+        let backlog = VecDeque::with_capacity(4096);
         unsafe {
-            op(
-                opcode::AcceptMulti::new(Fd(listener.as_raw_fd())).build(),
-                LISTENER,
-                &mut ring.submission(),
-                &mut backlog,
-            );
-            ring.submission().sync();
             ring.submitter().register_buf_ring_with_flags(
                 buf.ring() as u64,
                 buf.len(),
@@ -243,7 +236,7 @@ impl NetworkHandler {
         };
         let mut nw = NetworkWorker {
             listener,
-            accept_retry: false,
+            accept_retry: true,
             backlog,
             connections: Slab::with_capacity(4096),
             buf,
@@ -430,8 +423,10 @@ fn handle_accept(
     if !cqueue::more(flags) {
         if result >= 0 {
             accept(nw, sq);
-        } else {
-            // retry on the next tick so persistent errors such as EMFILE back off
+        } else if matches!(
+            -result,
+            libc::EBUSY | libc::EMFILE | libc::ENFILE | libc::ECONNABORTED
+        ) {
             nw.accept_retry = true;
         }
     }
