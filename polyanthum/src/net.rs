@@ -424,7 +424,20 @@ fn handle_accept(
             accept(nw, sq);
         } else if matches!(
             -result,
-            libc::EBUSY | libc::EMFILE | libc::ENFILE | libc::ECONNABORTED
+            libc::EBUSY
+                | libc::EMFILE
+                | libc::ENFILE
+                | libc::ECONNABORTED
+                | libc::ENETDOWN
+                | libc::EPROTO
+                | libc::ENOPROTOOPT
+                | libc::EHOSTDOWN
+                | libc::ENONET
+                | libc::EHOSTUNREACH
+                | libc::EOPNOTSUPP
+                | libc::ENETUNREACH
+                | libc::ENOBUFS
+                | libc::ENOMEM
         ) {
             nw.accept_retry = true;
         }
