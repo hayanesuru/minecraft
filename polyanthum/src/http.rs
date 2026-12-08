@@ -89,9 +89,19 @@ impl HttpClient {
             if push {
                 sq.sync();
             }
-            if let Err(e) = sub.submit() {
-                error!("msg_ring submit: {e}");
-                break;
+            match sub.submit() {
+                Ok(_) => {}
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ResourceBusy
+                            | std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(e) => {
+                    error!("msg_ring submit: {e}");
+                    break;
+                }
             }
             sq.sync();
             cq.sync();
