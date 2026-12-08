@@ -521,7 +521,8 @@ fn handle_read(
     } else if result == 0 {
         debug!("read closed entity={user_data}");
         conn.state = NetworkState::Close;
-    } else if !cqueue::more(flags)
+    } else if !closing
+        && !cqueue::more(flags)
         && let Some(so) = conn.so.as_ref()
     {
         debug!("retrying recv entity={user_data}");
@@ -699,7 +700,7 @@ fn handle_send(
     } else if result == 0 {
         debug!("write closed entity={user_data}");
         conn.state = NetworkState::Close;
-    } else if let Some(so) = conn.so.as_ref() {
+    } else if !closing && let Some(so) = conn.so.as_ref() {
         conn.send.on_write(result as usize);
         debug!("sent {result}");
         if !conn.send.is_empty() {
