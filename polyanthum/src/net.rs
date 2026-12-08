@@ -80,7 +80,7 @@ struct ConnectionAndRecv {
 }
 
 struct Connection {
-    so: TcpStream,
+    so: Option<TcpStream>,
     ip: Ipv6Addr,
     port: u16,
     state: NetworkState,
@@ -89,7 +89,6 @@ struct Connection {
     send: PacketWriter,
     recv_op: OpData,
     send_op: OpData,
-    close_op: bool,
     id: u64,
 }
 
@@ -197,7 +196,7 @@ unsafe fn op(
 impl NetworkHandler {
     pub fn new(c: Config, http: mpsc::Sender<Task>) -> Result<Self> {
         let listener = TcpListener::bind(c.addr)?;
-        let mut ring = IoUring::builder()
+        let ring = IoUring::builder()
             .setup_cqsize(8192)
             .setup_coop_taskrun()
             .setup_defer_taskrun()
@@ -468,7 +467,7 @@ fn handle_accept(
         );
     }
     let c = Connection {
-        so,
+        so: Some(so),
         ip,
         port,
         profile: None,
@@ -476,7 +475,6 @@ fn handle_accept(
         send: PacketWriter::new(Vec::new()),
         recv_op: OpData::NONE,
         send_op: OpData::NONE,
-        close_op: false,
         challenge: [0; 4],
         id: nw.next_id,
     };
@@ -523,12 +521,14 @@ fn handle_read(
     } else if result == 0 {
         debug!("read closed entity={user_data}");
         conn.state = NetworkState::Close;
-    } else if !cqueue::more(flags) && !closing {
+    } else if !cqueue::more(flags)
+        && let Some(so) = conn.so.as_ref()
+    {
         debug!("retrying recv entity={user_data}");
         conn.recv_op = OpData::new(user_data);
         unsafe {
             op(
-                opcode::RecvMulti::new(fd(&conn.so), nw.buf.group()).build(),
+                opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
                 user_data,
                 sq,
                 &mut nw.backlog,
@@ -625,12 +625,15 @@ fn handle_read(
         on_close(closing, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
         return;
     }
-    if !conn.send.is_empty() && conn.send_op.is_none() {
+    if !conn.send.is_empty()
+        && conn.send_op.is_none()
+        && let Some(so) = conn.so.as_ref()
+    {
         unsafe {
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
             let buf = conn.send.flush();
             op(
-                opcode::Send::new(fd(&conn.so), buf.as_ptr(), buf.len() as u32).build(),
+                opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
                 n,
                 sq,
                 &mut nw.backlog,
@@ -656,9 +659,13 @@ fn handle_setsockopt(
             return;
         }
     };
+    let Some(so) = conn2.conn.so.as_ref() else {
+        return;
+    };
+
     unsafe {
         op(
-            opcode::RecvMulti::new(fd(&conn2.conn.so), nw.buf.group()).build(),
+            opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
             user_data,
             sq,
             &mut nw.backlog,
@@ -692,7 +699,7 @@ fn handle_send(
     } else if result == 0 {
         debug!("write closed entity={user_data}");
         conn.state = NetworkState::Close;
-    } else if !closing {
+    } else if let Some(so) = conn.so.as_ref() {
         conn.send.on_write(result as usize);
         debug!("sent {result}");
         if !conn.send.is_empty() {
@@ -701,7 +708,7 @@ fn handle_send(
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
             unsafe {
                 op(
-                    opcode::Send::new(fd(&conn.so), buf.as_ptr(), buf.len() as u32).build(),
+                    opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
                     n,
                     sq,
                     &mut nw.backlog,
@@ -806,12 +813,15 @@ fn handle_has_joined(
         on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, entity);
         return;
     }
-    if !conn.send.is_empty() && conn.send_op.is_none() {
+    if !conn.send.is_empty()
+        && conn.send_op.is_none()
+        && let Some(so) = conn.so.as_ref()
+    {
         unsafe {
             let n = ext(ExtOp::Send, &mut nw.ext, entity);
             let buf = conn.send.flush();
             op(
-                opcode::Send::new(fd(&conn.so), buf.as_ptr(), buf.len() as u32).build(),
+                opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
                 n,
                 sq,
                 &mut nw.backlog,

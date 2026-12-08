@@ -1,5 +1,6 @@
-use crate::net::{Connection, ExtOp, NetworkWorker, OpData, ext, fd, op, oserr};
+use crate::net::{Connection, ExtOp, NetworkWorker, OpData, ext, op, oserr};
 use alloc::collections::VecDeque;
+use io_uring::types::Fd;
 use io_uring::{opcode, squeue};
 use slab::Slab;
 use std::os::fd::IntoRawFd;
@@ -27,17 +28,18 @@ pub fn handle_cancel_recv(
     let conn = &mut conn2.conn;
 
     conn.recv_op.cancel();
-    if want_close(conn.recv_op, conn.send_op) && !conn.close_op {
+    if want_close(conn.recv_op, conn.send_op)
+        && let Some(so) = conn.so.take()
+    {
         let n = ext(ExtOp::Close, &mut nw.ext, user_data);
         unsafe {
             op(
-                opcode::Close::new(fd(&conn.so)).build(),
+                opcode::Close::new(Fd(so.into_raw_fd())).build(),
                 n,
                 sq,
                 &mut nw.backlog,
             );
         }
-        conn.close_op = true;
     }
 }
 
@@ -59,16 +61,17 @@ pub fn handle_cancel_send(
     };
     let conn = &mut conn2.conn;
     conn.send_op.cancel();
-    if want_close(conn.recv_op, conn.send_op) && !conn.close_op {
+    if want_close(conn.recv_op, conn.send_op)
+        && let Some(so) = conn.so.take()
+    {
         unsafe {
             let n = ext(ExtOp::Close, &mut nw.ext, user_data);
             op(
-                opcode::Close::new(fd(&conn.so)).build(),
+                opcode::Close::new(Fd(so.into_raw_fd())).build(),
                 n,
                 sq,
                 &mut nw.backlog,
             );
-            conn.close_op = true;
         }
     }
 }
@@ -101,17 +104,23 @@ pub fn on_close(
             );
         }
     }
-    if want_close(conn.recv_op, conn.send_op) && !conn.close_op {
+    if want_close(conn.recv_op, conn.send_op)
+        && let Some(so) = conn.so.take()
+    {
         let n = ext(ExtOp::Close, e, user_data);
         unsafe {
-            op(opcode::Close::new(fd(&conn.so)).build(), n, sq, backlog);
+            op(
+                opcode::Close::new(Fd(so.into_raw_fd())).build(),
+                n,
+                sq,
+                backlog,
+            );
         }
-        conn.close_op = true;
     }
 }
 
 pub fn handle_close(nw: &mut NetworkWorker, user_data: u64, result: i32) {
-    let conn = match nw.connections.try_remove(user_data as usize) {
+    match nw.connections.try_remove(user_data as usize) {
         Some(x) => x,
         None => {
             warn!("invalid key entity={user_data}");
@@ -122,6 +131,5 @@ pub fn handle_close(nw: &mut NetworkWorker, user_data: u64, result: i32) {
         warn!("close failed entity={user_data} {}", oserr(result));
     } else {
         info!("remove connection entity={user_data}");
-        let _fd = conn.conn.so.into_raw_fd();
     }
 }

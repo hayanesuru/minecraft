@@ -107,7 +107,8 @@ impl LoginHandler for Handler<'_> {
             return;
         }
 
-        // replaced by the authenticated profile once the session server responds
+        // replaced by the authenticated profile once the session server
+        // responds
         self.conn.profile = Some(GameProfile {
             name: StringTag::from_utf8(name1),
             id: Uuid::nil(),
