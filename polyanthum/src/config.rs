@@ -19,8 +19,8 @@ pub fn init(args: Args) -> Result<Config, Error> {
     let port = match args.port {
         Some(x) => x,
         None => match conf.get("port") {
-            Some(x) => x.parse().unwrap_or_default(),
-            None => 0,
+            Some(x) => x.parse().unwrap_or(25565),
+            None => 25565,
         },
     };
     let ip = match args.ip {
@@ -49,7 +49,7 @@ pub fn init(args: Args) -> Result<Config, Error> {
     };
     let allow_transfer = match conf.get("allow-transfer") {
         Some(x) => x.parse().unwrap_or(false),
-        None => true,
+        None => false,
     };
     Ok(Config {
         allow_transfer,
