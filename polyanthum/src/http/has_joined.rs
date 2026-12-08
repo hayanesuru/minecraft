@@ -13,7 +13,6 @@ pub struct HasJoined {
 
 pub struct HasJoinedCallback {
     pub resp: Option<HasJoined>,
-    pub entity: u64,
     pub id: u64,
 }
 

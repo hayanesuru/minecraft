@@ -48,7 +48,6 @@ pub struct HasJoined {
     pub user_data: u64,
     pub cb: Weak<OnceLock<HasJoinedCallback>>,
     pub id: u64,
-    pub entity: u64,
 }
 
 impl HttpClient {
@@ -126,7 +125,6 @@ impl HttpClient {
             user_data,
             cb,
             id,
-            entity,
         }: HasJoined,
     ) {
         if cb.upgrade().is_none() {
@@ -154,7 +152,7 @@ impl HttpClient {
             Err(e) => (None, -e),
         };
         let result = match cb.upgrade() {
-            Some(arc) => match arc.set(HasJoinedCallback { resp, entity, id }) {
+            Some(arc) => match arc.set(HasJoinedCallback { resp, id }) {
                 Ok(_) => result1,
                 Err(_) => {
                     error!("already init");

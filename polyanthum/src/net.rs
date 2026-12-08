@@ -61,7 +61,6 @@ pub struct NetworkWorker {
     http: mpsc::Sender<Task>,
     fd: Fd,
     next_id: u64,
-    has_joined: Slab<Arc<OnceLock<HasJoinedCallback>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +89,7 @@ struct Connection {
     recv_op: OpData,
     send_op: OpData,
     id: u64,
+    has_joined: Option<Arc<OnceLock<HasJoinedCallback>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -251,7 +251,6 @@ impl NetworkHandler {
             http,
             fd: Fd(ring.as_raw_fd()),
             next_id: 0,
-            has_joined: Slab::new(),
         };
         status::create_status(&mut nw.status, nw.max_players, 0, &nw.motd, false);
         Ok(Self { ring, nw })
@@ -490,6 +489,7 @@ fn handle_accept(
         send_op: OpData::NONE,
         challenge: [0; 4],
         id: nw.next_id,
+        has_joined: None,
     };
     nw.next_id += 1;
     let conn = ConnectionAndRecv {
@@ -594,7 +594,6 @@ fn handle_read(
                         online_mode: nw.online_mode,
                         fd: nw.fd,
                         ext: &mut nw.ext,
-                        cb: &mut nw.has_joined,
                     };
                     match conn2.recv.read(s, h) {
                         Ok(_) => {}
@@ -746,29 +745,36 @@ fn handle_has_joined(
     result: i32,
 ) {
     info!("handle_has_joined");
-    let mut cb = match nw.has_joined.try_remove(user_data as usize) {
-        Some(x) => match Arc::into_inner(x) {
-            Some(y) => y,
-            None => return,
-        },
-        None => return,
-    };
-    let callback = match cb.take() {
-        Some(x) => x,
-        None => return,
-    };
-    let entity = callback.entity;
-    let conn2 = match nw.connections.get_mut(entity as usize) {
+    let conn2 = match nw.connections.get_mut(user_data as usize) {
         Some(x) => x,
         None => {
-            warn!("invalid key entity={entity}");
+            warn!("invalid key entity={user_data}");
             return;
         }
     };
     let conn = &mut conn2.conn;
-    if conn.state == NetworkState::Close || conn.id != callback.id {
+    let cb = match conn.has_joined.as_ref() {
+        Some(x) => match x.get() {
+            Some(c) => c,
+            None => return,
+        },
+        None => return,
+    };
+    if conn.state == NetworkState::Close || conn.id != cb.id {
         return;
     }
+
+    let callback = match conn.has_joined.take() {
+        Some(take) => match Arc::into_inner(take) {
+            Some(mut x) => match x.take() {
+                Some(y) => y,
+                None => return,
+            },
+            None => return,
+        },
+        None => return,
+    };
+
     match callback.resp {
         Some(resp) if result >= 0 && conn.state == NetworkState::Login(LoginState::Auth) => {
             debug!("{} {:?}", resp.id, resp.name);
@@ -805,7 +811,7 @@ fn handle_has_joined(
             conn.state = NetworkState::Login(LoginState::Switch);
         }
         _ => {
-            debug!("authentication failed entity={entity} {}", oserr(result));
+            debug!("authentication failed entity={user_data} {}", oserr(result));
             if conn.state == NetworkState::Login(LoginState::Auth) {
                 conn.send.write(&LoginDisconnect {
                     reason: ComponentJson(Utf8(
@@ -824,7 +830,7 @@ fn handle_has_joined(
         conn.state = NetworkState::Close;
     }
     if let NetworkState::Close = conn.state {
-        on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, entity);
+        on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
         return;
     }
     if !conn.send.is_empty()
@@ -832,7 +838,7 @@ fn handle_has_joined(
         && let Some(so) = conn.so.as_ref()
     {
         unsafe {
-            let n = ext(ExtOp::Send, &mut nw.ext, entity);
+            let n = ext(ExtOp::Send, &mut nw.ext, user_data);
             let buf = conn.send.flush();
             op(
                 opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
