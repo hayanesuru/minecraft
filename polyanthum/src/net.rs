@@ -321,8 +321,8 @@ impl NetworkWorker {
         loop {
             // drain deferred ops in order before waiting, including those
             // left by the previous tick, so none wait behind unrelated I/O
-            sq.sync();
             loop {
+                sq.sync();
                 while self
                     .backlog
                     .pop_front_if(|x| unsafe { sq.push(x).is_ok() })
@@ -334,7 +334,7 @@ impl NetworkWorker {
                 }
                 // queue full, let the kernel consume it to make room
                 match sub.submit() {
-                    Ok(n) if n > 0 => sq.sync(),
+                    Ok(n) if n > 0 => (),
                     _ => break,
                 }
             }
