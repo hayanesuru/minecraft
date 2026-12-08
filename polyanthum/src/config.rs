@@ -16,10 +16,14 @@ pub struct Config {
 
 pub fn init(args: Args) -> Result<Config, Error> {
     let conf = load(args.conf.as_deref())?;
+    let e = Err(ErrorKind::InvalidInput.into());
     let port = match args.port {
         Some(x) => x,
         None => match conf.get("port") {
-            Some(x) => x.parse().unwrap_or(25565),
+            Some(x) => match x.parse() {
+                Ok(y) => y,
+                Err(_) => return e,
+            },
             None => 25565,
         },
     };
@@ -28,13 +32,16 @@ pub fn init(args: Args) -> Result<Config, Error> {
         None => match conf.get("ip") {
             Some(y) => match y.parse() {
                 Ok(z) => z,
-                Err(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                Err(_) => return e,
             },
             None => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         },
     };
     let max_players = match conf.get("max-players") {
-        Some(x) => x.parse().unwrap_or(100u32),
+        Some(x) => match x.parse() {
+            Ok(y) => y,
+            Err(_) => return e,
+        },
         None => 100,
     };
     let motd = match conf.get("motd") {
@@ -44,11 +51,17 @@ pub fn init(args: Args) -> Result<Config, Error> {
     .to_owned()
     .into_boxed_str();
     let online_mode = match conf.get("online-mode") {
-        Some(x) => x.parse().unwrap_or(true),
+        Some(x) => match x.parse() {
+            Ok(y) => y,
+            Err(_) => return e,
+        },
         None => true,
     };
     let allow_transfer = match conf.get("allow-transfer") {
-        Some(x) => x.parse().unwrap_or(false),
+        Some(x) => match x.parse() {
+            Ok(y) => y,
+            Err(_) => return e,
+        },
         None => false,
     };
     Ok(Config {
