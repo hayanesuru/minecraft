@@ -397,6 +397,17 @@ impl NetworkWorker {
                     return;
                 }
             }
+            push = false;
+            while self
+                .backlog
+                .pop_front_if(|x| unsafe { sq.push(x).is_ok() })
+                .is_some()
+            {
+                push = true;
+            }
+            if push {
+                sq.sync();
+            }
         }
     }
 }
