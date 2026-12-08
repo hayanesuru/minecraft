@@ -21,10 +21,12 @@ these:
 2. **Each submission records its operation, and each completion clears it.**
    When you submit, set `conn.send_op`/`conn.recv_op` to the user data used.
    When a completion arrives, clear it (for multishot recv, only when
-   `!cqueue::more(flags)`). Remove every `ext` slab entry when its completion
-   is handled, and also when the work is never submitted (for example, if
-   sending to the HTTP thread fails). Otherwise entries leak and
-   `want_close` never sees the connection as idle.
+   `!cqueue::more(flags)`). A `send_op`/`recv_op` that is never cleared
+   keeps `want_close` false, so the socket is never closed. Separately,
+   remove every `ext` slab entry when its completion is handled, and also
+   when the work is never submitted (for example, if sending to the HTTP
+   thread fails). `want_close` does not look at `ext`, so a forgotten entry
+   does not block closing; it leaks slab storage for the life of the worker.
 3. **No new I/O after closing begins.** Once `conn.state` is
    `NetworkState::Close`, `on_close` has already cancelled outstanding
    operations. Do not submit a replacement `Send` or `RecvMulti` (guard on
