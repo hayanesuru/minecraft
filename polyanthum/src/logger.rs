@@ -1,6 +1,6 @@
 use crate::signal::running;
 use alloc::sync::Arc;
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::AtomicI64;
 use core::time::Duration;
 use log::Level::{Debug, Error, Info, Trace, Warn};
 use log::{Log, Metadata, Record, max_level, set_logger, set_max_level};
@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 struct Logger(Arc<Mutex<Vec<u8>>>);
 
-pub static TZ_OFFSET: AtomicU64 = AtomicU64::new(0);
+pub static TZ_OFFSET: AtomicI64 = AtomicI64::new(0);
 
 pub struct Handle {
     g: Arc<Mutex<Vec<u8>>>,
@@ -128,7 +128,7 @@ unsafe fn set_tz_offset() {
     };
     #[cfg(not(any(target_os = "solaris", target_os = "illumos")))]
     let gmtoff = out.tm_gmtoff;
-    TZ_OFFSET.store(gmtoff as u64, core::sync::atomic::Ordering::Relaxed);
+    TZ_OFFSET.store(gmtoff, core::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(windows)]
@@ -200,7 +200,7 @@ unsafe fn set_tz_offset() {
             && 0 != SystemTimeToFileTime(&local, &mut ft1)
         {
             TZ_OFFSET.store(
-                ((u64::from(ft1.dwHighDateTime) << 32 | u64::from(ft1.dwLowDateTime)) - t1)
+                ((i64::from(ft1.dwHighDateTime) << 32 | i64::from(ft1.dwLowDateTime)) - t1)
                     / 10_000_000,
                 core::sync::atomic::Ordering::Relaxed,
             );
@@ -226,7 +226,7 @@ impl Log for Logger {
         };
         let sec = st
             .as_secs()
-            .wrapping_add(TZ_OFFSET.load(core::sync::atomic::Ordering::Relaxed));
+            .wrapping_add_signed(TZ_OFFSET.load(core::sync::atomic::Ordering::Relaxed));
         let secs_of_day = sec % 86400;
         let nano = st.subsec_nanos();
         let sec = (secs_of_day % 60) as u8;
