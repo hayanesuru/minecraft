@@ -74,12 +74,16 @@ impl HttpClient {
 
     pub fn run(mut self) {
         while running() {
-            match self.recv.recv_timeout(Duration::from_millis(50)) {
-                Ok(Task::HasJoined(t)) => {
-                    self.has_joined(t);
-                }
+            let task = match self.recv.recv_timeout(Duration::from_millis(50)) {
+                Ok(t) => t,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
+            };
+            if !running() {
+                return;
+            }
+            match task {
+                Task::HasJoined(t) => self.has_joined(t),
             }
             let (sub, mut sq, mut cq) = self.ring.split();
             sq.sync();
@@ -105,7 +109,7 @@ impl HttpClient {
                     ) => {}
                 Err(e) => {
                     error!("msg_ring submit: {e}");
-                    break;
+                    return;
                 }
             }
             sq.sync();
