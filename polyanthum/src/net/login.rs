@@ -7,7 +7,9 @@ use haya_collection::List;
 use haya_nbt::StringTag;
 use haya_protocol::ComponentJson;
 use haya_protocol::clientbound::login::{Hello, LoginDisconnect, LoginFinished};
-use haya_protocol::profile::{GameProfileRef, PropertyMapRef};
+use haya_protocol::profile::{
+    GameProfile, GameProfileRef, PlayerSkinPatch, PropertyMap, PropertyMapRef,
+};
 use haya_protocol::serverbound::{LoginHandler, cookie, login};
 use haya_str::HayaStr;
 use io_uring::types::Fd;
@@ -80,19 +82,28 @@ impl LoginHandler for Handler<'_> {
             return;
         }
 
-        self.conn.name = Some(StringTag::from_utf8(name1));
-
         if !self.online_mode {
-            self.conn.uuid = offline_uuid(name1);
-            self.conn.state = NetworkState::Configuration;
+            let profile = GameProfile {
+                name: StringTag::from_utf8(name1),
+                id: offline_uuid(name1),
+                properties: PropertyMap(Vec::new()),
+                patch: PlayerSkinPatch {
+                    texture: None,
+                    cape: None,
+                    elytra: None,
+                    model: None,
+                },
+            };
+            self.conn.state = NetworkState::Login(LoginState::Switch);
             self.conn.send.write(&LoginFinished {
                 game_profile: GameProfileRef {
-                    id: self.conn.uuid,
+                    id: profile.id,
                     name: Utf8(name1),
                     properties: PropertyMapRef(List::Borrowed(&[])),
                 },
-                session_id: self.conn.uuid,
+                session_id: profile.id,
             });
+            self.conn.profile = Some(profile);
             return;
         }
 
@@ -120,8 +131,8 @@ impl LoginHandler for Handler<'_> {
             self.conn.state = NetworkState::Disconnect;
             return;
         }
-        let name = match self.conn.name.as_deref() {
-            Some(x) => x,
+        let name = match self.conn.profile.as_ref() {
+            Some(x) => &*x.name,
             None => {
                 self.conn.state = NetworkState::Disconnect;
                 return;

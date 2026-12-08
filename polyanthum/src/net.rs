@@ -19,10 +19,11 @@ use alloc::sync::Arc;
 use core::net::{Ipv6Addr, SocketAddr};
 use core::time::Duration;
 use haya_collection::List;
-use haya_nbt::StringTag;
 use haya_protocol::ComponentJson;
 use haya_protocol::clientbound::login::{LoginDisconnect, LoginFinished};
-use haya_protocol::profile::{GameProfileRef, PropertyMapRef, PropertyRef};
+use haya_protocol::profile::{
+    GameProfile, GameProfileRef, PlayerSkinPatch, PropertyMapRef, PropertyRef,
+};
 use io_uring::types::{Fd, TimeoutFlags, Timespec};
 use io_uring::{IoUring, Submitter, cqueue, opcode, squeue};
 use mser::Utf8;
@@ -32,7 +33,6 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::{OnceLock, mpsc};
 use std::time::SystemTime;
-use uuid::Uuid;
 
 const LISTENER: u64 = u64::MAX;
 const TICK: u64 = u64::MAX - 2;
@@ -83,8 +83,7 @@ struct Connection {
     ip: Ipv6Addr,
     port: u16,
     state: NetworkState,
-    name: Option<StringTag>,
-    uuid: Uuid,
+    profile: Option<GameProfile>,
     challenge: [u8; 4],
     send: PacketWriter,
     recv_op: OpData,
@@ -463,8 +462,7 @@ fn handle_accept(
         so,
         ip,
         port,
-        name: None,
-        uuid: Uuid::nil(),
+        profile: None,
         state: NetworkState::Handshake,
         send: PacketWriter::new(Vec::new()),
         recv_op: OpData::NONE,
@@ -744,7 +742,18 @@ fn handle_has_joined(
     match callback.resp {
         Some(resp) if result >= 0 && conn.state == NetworkState::Login(LoginState::Auth) => {
             debug!("{} {:?}", resp.id, resp.name);
-            let properties = resp
+            let profile = GameProfile {
+                name: resp.name,
+                id: resp.id,
+                properties: resp.properties,
+                patch: PlayerSkinPatch {
+                    texture: None,
+                    cape: None,
+                    elytra: None,
+                    model: None,
+                },
+            };
+            let properties = profile
                 .properties
                 .0
                 .iter()
@@ -754,16 +763,15 @@ fn handle_has_joined(
                     signature: x.signature.as_deref().map(Utf8),
                 })
                 .collect::<Vec<_>>();
-            conn.uuid = resp.id;
             conn.send.write(&LoginFinished {
                 game_profile: GameProfileRef {
                     id: resp.id,
-                    name: Utf8(&resp.name),
+                    name: Utf8(&profile.name),
                     properties: PropertyMapRef(List::Borrowed(&properties)),
                 },
                 session_id: resp.id,
             });
-            conn.name = Some(resp.name);
+            conn.profile = Some(profile);
             conn.state = NetworkState::Login(LoginState::Switch);
         }
         _ => {
