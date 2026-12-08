@@ -22,7 +22,10 @@ pub fn init(args: Args) -> Result<Config, Error> {
         None => match conf.get("port") {
             Some(x) => match x.parse() {
                 Ok(y) => y,
-                Err(_) => return e,
+                Err(err) => {
+                    error!("parse error: port {x} {err}");
+                    return e;
+                }
             },
             None => 25565,
         },
@@ -32,7 +35,10 @@ pub fn init(args: Args) -> Result<Config, Error> {
         None => match conf.get("ip") {
             Some(y) => match y.parse() {
                 Ok(z) => z,
-                Err(_) => return e,
+                Err(err) => {
+                    error!("parse error: ip {y} {err}");
+                    return e;
+                }
             },
             None => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         },
@@ -40,7 +46,10 @@ pub fn init(args: Args) -> Result<Config, Error> {
     let max_players = match conf.get("max-players") {
         Some(x) => match x.parse() {
             Ok(y) => y,
-            Err(_) => return e,
+            Err(err) => {
+                error!("parse error: max-players {x} {err}");
+                return e;
+            }
         },
         None => 100,
     };
@@ -53,14 +62,20 @@ pub fn init(args: Args) -> Result<Config, Error> {
     let online_mode = match conf.get("online-mode") {
         Some(x) => match x.parse() {
             Ok(y) => y,
-            Err(_) => return e,
+            Err(err) => {
+                error!("parse error: online-mode {x} {err}");
+                return e;
+            }
         },
         None => true,
     };
     let allow_transfer = match conf.get("allow-transfer") {
         Some(x) => match x.parse() {
             Ok(y) => y,
-            Err(_) => return e,
+            Err(err) => {
+                error!("parse error: allow-transfer {x} {err}");
+                return e;
+            }
         },
         None => false,
     };
