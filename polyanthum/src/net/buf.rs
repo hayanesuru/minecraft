@@ -12,7 +12,7 @@ pub struct Buf {
 impl Buf {
     pub fn new(n: usize) -> std::io::Result<Self> {
         assert!(n.is_power_of_two());
-        let m = 16384;
+        let m = 4096;
         let area = memmap2::MmapOptions::new()
             .populate()
             .len(n * m)

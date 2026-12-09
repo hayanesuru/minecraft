@@ -203,7 +203,7 @@ impl NetworkHandler {
             .setup_single_issuer()
             .dontfork()
             .build(4096)?;
-        let buf = Buf::new(512)?;
+        let buf = Buf::new(1024)?;
         let backlog = VecDeque::with_capacity(4096);
         unsafe {
             ring.submitter().register_buf_ring_with_flags(
@@ -520,6 +520,12 @@ fn handle_read(
     let conn2 = match nw.connections.get_mut(user_data as usize) {
         Some(x) => x,
         None => {
+            if let Some(group) = cqueue::buffer_select(flags) {
+                unsafe {
+                    nw.buf.add(group);
+                    nw.buf.advance();
+                }
+            }
             warn!("invalid key entity={user_data}");
             return;
         }
@@ -528,34 +534,21 @@ fn handle_read(
     if !cqueue::more(flags) {
         conn.recv_op = OpData::NONE;
     }
+
     let closing = NetworkState::Close == conn.state;
     if result == -libc::ECANCELED {
         debug!("recv canceled entity={user_data}");
         conn.state = NetworkState::Close;
     } else if result == -libc::ENOBUFS {
-        error!("no buffer space entity={user_data}");
-        conn.state = NetworkState::Close;
+        debug!("no buffer space entity={user_data}");
     } else if result < 0 {
-        error!("recv failed entity={user_data} {}", oserr(result));
+        debug!("recv failed entity={user_data} {}", oserr(result));
         conn.state = NetworkState::Close;
     } else if result == 0 {
         debug!("read closed entity={user_data}");
         conn.state = NetworkState::Close;
-    } else if !closing
-        && !cqueue::more(flags)
-        && let Some(so) = conn.so.as_ref()
-    {
-        debug!("retrying recv entity={user_data}");
-        conn.recv_op = OpData::new(user_data);
-        unsafe {
-            op(
-                opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
-                user_data,
-                sq,
-                &mut nw.backlog,
-            );
-        }
     }
+
     if let Some(group) = cqueue::buffer_select(flags)
         && result >= 0
     {
@@ -659,6 +652,21 @@ fn handle_read(
                 &mut nw.backlog,
             );
             conn.send_op = OpData::new(n);
+        }
+    }
+    if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
+        && !cqueue::more(flags)
+        && let Some(so) = conn.so.as_ref()
+    {
+        debug!("retrying recv entity={user_data}");
+        conn.recv_op = OpData::new(user_data);
+        unsafe {
+            op(
+                opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
+                user_data,
+                sq,
+                &mut nw.backlog,
+            );
         }
     }
 }
