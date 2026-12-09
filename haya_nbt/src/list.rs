@@ -4,7 +4,6 @@ use haya_collection::capacity_fix;
 use mser::{Error, Read, Reader, Write, Writer};
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) enum ListPrimitive {
     Byte(Vec<i8>),
     Short(Vec<i16>),

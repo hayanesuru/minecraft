@@ -9,6 +9,7 @@ use std::thread::{JoinHandle, sleep};
 use std::time::SystemTime;
 
 pub struct Server {
+    #[allow(dead_code)]
     ea: EntityAllocator,
     net: JoinHandle<()>,
     http: JoinHandle<()>,

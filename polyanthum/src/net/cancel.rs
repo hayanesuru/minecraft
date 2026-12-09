@@ -1,4 +1,5 @@
-use crate::net::{Connection, ExtOp, NetworkWorker, OpData, ext, op, oserr};
+use crate::net::op_data::OpData;
+use crate::net::{Connection, ExtOp, NetworkWorker, ext, op, oserr};
 use alloc::collections::VecDeque;
 use io_uring::types::Fd;
 use io_uring::{opcode, squeue};

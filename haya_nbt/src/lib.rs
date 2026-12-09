@@ -836,7 +836,6 @@ pub enum Tag {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) enum TagPrimitive {
     Byte(i8),
     Short(i16),
@@ -860,7 +859,6 @@ impl From<TagPrimitive> for Tag {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 pub(crate) enum TagArray {
     Byte(Vec<i8>),
     Int(Vec<i32>),

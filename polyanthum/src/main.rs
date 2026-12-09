@@ -4,7 +4,6 @@
     clippy::shadow_reuse,
     clippy::unwrap_used
 )]
-#![allow(dead_code)]
 
 use crate::signal::running;
 

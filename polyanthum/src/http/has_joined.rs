@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use core::str::from_utf8_unchecked;
 use haya_nbt::StringTag;
 use haya_protocol::profile::{Property, PropertyMap};
