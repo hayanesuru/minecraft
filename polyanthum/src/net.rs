@@ -46,6 +46,7 @@ pub struct NetworkHandler {
 pub struct NetworkWorker {
     listener: TcpListener,
     accept_retry: bool,
+    recv_retry: Vec<(u64, u64)>,
     backlog: VecDeque<squeue::Entry>,
     connections: Slab<ConnectionAndRecv>,
     buf: Buf,
@@ -203,7 +204,7 @@ impl NetworkHandler {
             .setup_single_issuer()
             .dontfork()
             .build(4096)?;
-        let buf = Buf::new(512)?;
+        let buf = Buf::new(1024)?;
         let backlog = VecDeque::with_capacity(4096);
         unsafe {
             ring.submitter().register_buf_ring_with_flags(
@@ -236,6 +237,7 @@ impl NetworkHandler {
         let mut nw = NetworkWorker {
             listener,
             accept_retry: true,
+            recv_retry: Vec::new(),
             backlog,
             connections: Slab::with_capacity(4096),
             buf,
@@ -386,24 +388,22 @@ impl NetworkWorker {
                     debug!("invalid key {}", id & !EXT);
                 }
             }
-            if ready {
-                cq.sync();
-                if cqueue::CompletionQueue::is_empty(cq) {
-                    for (_, conn2) in &mut self.connections {
-                        let conn = &mut conn2.conn;
-                        match conn.state {
-                            NetworkState::Handshake => {}
-                            NetworkState::Status => {}
-                            NetworkState::Login(..) => {}
-                            NetworkState::Configuration => {}
-                            NetworkState::Play => {}
-                            NetworkState::Disconnect => {}
-                            NetworkState::Close => {}
-                        }
-                    }
-                    return;
-                }
+            while let Some((user_data, unique_id)) = self.recv_retry.pop() {
+                recv_multi(self, sq, user_data, unique_id);
             }
+            cq.sync();
+            if ready {
+                self.tick_conn();
+                return;
+            }
+        }
+    }
+
+    fn tick_conn(&mut self) {
+        for (user_data, conn2) in &mut self.connections {
+            let conn = &mut conn2.conn;
+            let _ = user_data;
+            let _ = conn;
         }
     }
 }
@@ -416,6 +416,38 @@ fn accept(nw: &mut NetworkWorker, sq: &mut squeue::SubmissionQueue) {
             sq,
             &mut nw.backlog,
         )
+    }
+}
+
+fn recv_multi(
+    nw: &mut NetworkWorker,
+    sq: &mut squeue::SubmissionQueue,
+    user_data: u64,
+    unique_id: u64,
+) {
+    let conn2 = match nw.connections.get_mut(user_data as usize) {
+        Some(x) => x,
+        None => return,
+    };
+    let conn = &mut conn2.conn;
+    if conn.unique_id != unique_id
+        || matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
+        || conn.recv_op.is_some()
+    {
+        return;
+    }
+    let Some(so) = conn.so.as_ref() else {
+        return;
+    };
+    debug!("retrying recv entity={user_data}");
+    conn.recv_op = OpData::new(user_data);
+    unsafe {
+        op(
+            opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
+            user_data,
+            sq,
+            &mut nw.backlog,
+        );
     }
 }
 
@@ -520,6 +552,9 @@ fn handle_read(
     let conn2 = match nw.connections.get_mut(user_data as usize) {
         Some(x) => x,
         None => {
+            if let Some(group) = cqueue::buffer_select(flags) {
+                unsafe { nw.buf.add(group) }
+            }
             warn!("invalid key entity={user_data}");
             return;
         }
@@ -528,34 +563,21 @@ fn handle_read(
     if !cqueue::more(flags) {
         conn.recv_op = OpData::NONE;
     }
+
     let closing = NetworkState::Close == conn.state;
     if result == -libc::ECANCELED {
         debug!("recv canceled entity={user_data}");
         conn.state = NetworkState::Close;
     } else if result == -libc::ENOBUFS {
-        error!("no buffer space entity={user_data}");
-        conn.state = NetworkState::Close;
+        debug!("no buffer space entity={user_data}");
     } else if result < 0 {
-        error!("recv failed entity={user_data} {}", oserr(result));
+        debug!("recv failed entity={user_data} {}", oserr(result));
         conn.state = NetworkState::Close;
     } else if result == 0 {
         debug!("read closed entity={user_data}");
         conn.state = NetworkState::Close;
-    } else if !closing
-        && !cqueue::more(flags)
-        && let Some(so) = conn.so.as_ref()
-    {
-        debug!("retrying recv entity={user_data}");
-        conn.recv_op = OpData::new(user_data);
-        unsafe {
-            op(
-                opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
-                user_data,
-                sq,
-                &mut nw.backlog,
-            );
-        }
     }
+
     if let Some(group) = cqueue::buffer_select(flags)
         && result >= 0
     {
@@ -601,6 +623,7 @@ fn handle_read(
                         online_mode: nw.online_mode,
                         fd: nw.fd,
                         ext: &mut nw.ext,
+                        user_data,
                     };
                     match conn2.recv.read(s, h) {
                         Ok(_) => {}
@@ -628,10 +651,7 @@ fn handle_read(
                 break;
             }
         }
-        unsafe {
-            nw.buf.add(group);
-            nw.buf.advance();
-        }
+        unsafe { nw.buf.add(group) }
     } else if result > 0 {
         debug!("no buffer group entity={user_data}");
     }
@@ -659,6 +679,16 @@ fn handle_read(
                 &mut nw.backlog,
             );
             conn.send_op = OpData::new(n);
+        }
+    }
+    if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect) && !cqueue::more(flags)
+    {
+        let unique_id = conn.unique_id;
+        if result == -libc::ENOBUFS {
+            // retry on a later tick so the worker can return buffers first
+            nw.recv_retry.push((user_data, unique_id));
+        } else {
+            recv_multi(nw, sq, user_data, unique_id);
         }
     }
 }

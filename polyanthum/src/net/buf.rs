@@ -12,7 +12,7 @@ pub struct Buf {
 impl Buf {
     pub fn new(n: usize) -> std::io::Result<Self> {
         assert!(n.is_power_of_two());
-        let m = 16384;
+        let m = 4096;
         let area = memmap2::MmapOptions::new()
             .populate()
             .len(n * m)
@@ -33,7 +33,6 @@ impl Buf {
             for i in 0..buf.len() {
                 buf.add(i);
             }
-            buf.advance();
         }
         Ok(buf)
     }
@@ -62,10 +61,11 @@ impl Buf {
             slot.set_len(self.m as u32);
             slot.set_bid(buf_id);
             self.tail = self.tail.wrapping_add(1);
+            self.advance();
         }
     }
 
-    pub unsafe fn advance(&mut self) {
+    unsafe fn advance(&mut self) {
         unsafe {
             core::sync::atomic::AtomicU16::from_ptr(
                 BufRingEntry::tail(self.ring.as_mut_ptr().cast::<BufRingEntry>()).cast_mut(),
