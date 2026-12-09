@@ -7,7 +7,6 @@ pub struct Buf {
     ring: MmapMut,
     tail: u16,
     n: u16,
-    dirty: bool,
 }
 
 impl Buf {
@@ -29,7 +28,6 @@ impl Buf {
             tail: 0,
             n: n as u16,
             m,
-            dirty: false,
         };
         unsafe {
             for i in 0..buf.len() {
@@ -64,7 +62,6 @@ impl Buf {
             slot.set_bid(buf_id);
             self.tail = self.tail.wrapping_add(1);
             self.advance();
-            self.dirty = true;
         }
     }
 
@@ -74,15 +71,6 @@ impl Buf {
                 BufRingEntry::tail(self.ring.as_mut_ptr().cast::<BufRingEntry>()).cast_mut(),
             )
             .store(self.tail, core::sync::atomic::Ordering::Release);
-        }
-    }
-
-    pub fn unset_dirty(&mut self) -> bool {
-        if self.dirty {
-            self.dirty = false;
-            true
-        } else {
-            false
         }
     }
 }

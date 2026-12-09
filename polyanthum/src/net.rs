@@ -388,17 +388,13 @@ impl NetworkWorker {
                     debug!("invalid key {}", id & !EXT);
                 }
             }
-            if self.buf.unset_dirty() {
-                while let Some((user_data, unique_id)) = self.recv_retry.pop() {
-                    recv_multi(self, sq, user_data, unique_id);
-                }
+            while let Some((user_data, unique_id)) = self.recv_retry.pop() {
+                recv_multi(self, sq, user_data, unique_id);
             }
+            cq.sync();
             if ready {
-                cq.sync();
-                if cqueue::CompletionQueue::is_empty(cq) {
-                    self.tick_conn();
-                    return;
-                }
+                self.tick_conn();
+                return;
             }
         }
     }
