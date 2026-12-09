@@ -38,7 +38,7 @@ impl PacketReader {
         }
 
         if !self.buf.is_empty() {
-            self.buf.extend_from_slice(s);
+            self.buf.extend(&*s);
         }
         let slice = if self.buf.is_empty() {
             &*s
