@@ -189,7 +189,7 @@ impl LoginHandler for Handler<'_> {
             unsafe { core::str::from_utf8_unchecked(auth_digest(&mut hash.into(), &mut buf)) };
         let user_data = self.user_data;
         let cb = Arc::new(OnceLock::new());
-        let op = ext(ExtOp::HasJoined, self.ext, user_data);
+        let op = ext(ExtOp::HasJoined(self.conn.unique_id), self.ext, user_data);
         let x = self.http.send(Task::HasJoined(HasJoined {
             username: name.to_owned().into_boxed_str(),
             server_id: dig.to_owned().into_boxed_str(),
