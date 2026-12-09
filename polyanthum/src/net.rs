@@ -436,10 +436,7 @@ fn recv_multi(
 ) {
     let conn2 = match nw.connections.get_mut(user_data as usize) {
         Some(x) => x,
-        None => {
-            warn!("invalid key entity={user_data}");
-            return;
-        }
+        None => return,
     };
     let conn = &mut conn2.conn;
     if conn.unique_id != unique_id
@@ -699,8 +696,7 @@ fn handle_read(
             conn.send_op = OpData::new(n);
         }
     }
-    if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
-        && !cqueue::more(flags)
+    if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect) && !cqueue::more(flags)
     {
         let unique_id = conn.unique_id;
         if result == -libc::ENOBUFS {
