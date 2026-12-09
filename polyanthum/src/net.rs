@@ -20,7 +20,7 @@ use core::net::{Ipv6Addr, SocketAddr};
 use core::time::Duration;
 use haya_collection::List;
 use haya_protocol::ComponentJson;
-use haya_protocol::clientbound::login::{LoginDisconnect, LoginFinished};
+use haya_protocol::clientbound::login::{LoginCompression, LoginDisconnect, LoginFinished};
 use haya_protocol::profile::{
     GameProfile, GameProfileRef, PlayerSkinPatch, PropertyMapRef, PropertyRef,
 };
@@ -51,10 +51,7 @@ pub struct NetworkWorker {
     connections: Slab<ConnectionAndRecv>,
     buf: Buf,
     ext: Slab<(u64, ExtOp)>,
-    max_players: u32,
-    online_mode: bool,
-    allow_transfer: bool,
-    motd: Box<str>,
+    c: Config,
     status: String,
     key: rsa::PrivateKey,
     der: Vec<u8>,
@@ -243,10 +240,7 @@ impl NetworkHandler {
             buf,
             ext: Slab::with_capacity(4096),
             status: String::with_capacity(128),
-            max_players: c.max_players,
-            motd: c.motd,
-            online_mode: c.online_mode,
-            allow_transfer: c.allow_transfer,
+            c,
             key,
             der,
             rng: WyRand::new(rand::Rng::next_u64(&mut r)),
@@ -254,7 +248,7 @@ impl NetworkHandler {
             fd: Fd(ring.as_raw_fd()),
             next_id: 0,
         };
-        status::create_status(&mut nw.status, nw.max_players, 0, &nw.motd, false);
+        status::create_status(&mut nw.status, nw.c.max_players, 0, &nw.c.motd, false);
         Ok(Self { ring, nw })
     }
 
@@ -588,7 +582,7 @@ fn handle_read(
                 NetworkState::Handshake => {
                     let h = handshake::Handler {
                         state: &mut conn.state,
-                        allow_transfer: nw.allow_transfer,
+                        allow_transfer: nw.c.allow_transfer,
                     };
                     match conn2.recv.read(s, h) {
                         Ok(_) => {}
@@ -613,17 +607,21 @@ fn handle_read(
                 }
                 NetworkState::Login(..) => {
                     let mut secret_key = None;
+                    let mut enable_compress = false;
                     let h = login::Handler {
                         conn,
                         rng: &mut nw.rng,
                         der: &nw.der,
                         key: &nw.key,
                         secret_key: &mut secret_key,
+                        enable_compress: &mut enable_compress,
                         http: &nw.http,
-                        online_mode: nw.online_mode,
+                        online_mode: nw.c.online_mode,
                         fd: nw.fd,
                         ext: &mut nw.ext,
                         user_data,
+                        level: nw.c.network_compression_level,
+                        threshold: nw.c.network_compression_threshold,
                     };
                     match conn2.recv.read(s, h) {
                         Ok(_) => {}
@@ -635,6 +633,9 @@ fn handle_read(
                     if let Some(k) = secret_key {
                         conn2.recv.enable_encryption(k);
                         conn.send.enable_encryption(k);
+                    }
+                    if enable_compress {
+                        conn2.recv.enable_compress();
                     }
                 }
                 NetworkState::Configuration => {
@@ -836,6 +837,18 @@ fn handle_has_joined(
                     signature: x.signature.as_deref().map(Utf8),
                 })
                 .collect::<Vec<_>>();
+
+            if nw.c.network_compression_threshold >= 0 {
+                conn.send.write(&LoginCompression {
+                    compression_threshold: nw.c.network_compression_threshold as u32,
+                });
+                conn.send.enable_compress(
+                    nw.c.network_compression_level,
+                    nw.c.network_compression_threshold,
+                );
+                conn2.recv.enable_compress();
+            }
+
             conn.send.write(&LoginFinished {
                 game_profile: GameProfileRef {
                     id: resp.id,
@@ -845,6 +858,7 @@ fn handle_has_joined(
                 session_id: resp.id,
             });
             conn.profile = Some(profile);
+
             conn.state = NetworkState::Login(LoginState::Switch);
         }
         _ => {

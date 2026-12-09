@@ -25,8 +25,11 @@ pub struct Handler<'a> {
     pub der: &'a [u8],
     pub key: &'a rsa::PrivateKey,
     pub secret_key: &'a mut Option<[u8; 16]>,
+    pub enable_compress: &'a mut bool,
     pub http: &'a mpsc::Sender<Task>,
     pub online_mode: bool,
+    pub level: i32,
+    pub threshold: i32,
     pub fd: Fd,
     pub ext: &'a mut Slab<(u64, ExtOp)>,
     pub user_data: u64,
@@ -94,6 +97,10 @@ impl LoginHandler for Handler<'_> {
                 },
             };
             self.conn.state = NetworkState::Login(LoginState::Switch);
+            if self.threshold >= 0 {
+                self.conn.send.enable_compress(self.level, self.threshold);
+                *self.enable_compress = true;
+            }
             self.conn.send.write(&LoginFinished {
                 game_profile: GameProfileRef {
                     id: profile.id,

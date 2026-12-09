@@ -12,6 +12,8 @@ pub struct Config {
     pub max_players: u32,
     pub motd: Box<str>,
     pub online_mode: bool,
+    pub network_compression_level: i32,
+    pub network_compression_threshold: i32,
 }
 
 pub fn init(args: Args) -> Result<Config, Error> {
@@ -79,12 +81,35 @@ pub fn init(args: Args) -> Result<Config, Error> {
         },
         None => false,
     };
+
+    let network_compression_level = match conf.get("network-compression-level") {
+        Some(x) => match x.parse() {
+            Ok(y) => y,
+            Err(err) => {
+                error!("parse error: network-compression-level {x} {err}");
+                return e;
+            }
+        },
+        None => -1,
+    };
+    let network_compression_threshold = match conf.get("network-compression-threshold") {
+        Some(x) => match x.parse() {
+            Ok(y) => y,
+            Err(err) => {
+                error!("parse error: network-compression-threshold {x} {err}");
+                return e;
+            }
+        },
+        None => 256,
+    };
     Ok(Config {
         allow_transfer,
         addr: SocketAddr::new(ip, port),
         max_players,
         motd,
         online_mode,
+        network_compression_level,
+        network_compression_threshold,
     })
 }
 
