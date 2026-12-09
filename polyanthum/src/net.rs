@@ -318,10 +318,6 @@ impl NetworkWorker {
             self.accept_retry = false;
             accept(self, sq);
         }
-        // re-arm receives that ran out of buffers on a previous tick
-        while let Some((user_data, unique_id)) = self.recv_retry.pop() {
-            recv_multi(self, sq, user_data, unique_id);
-        }
 
         let mut ready = false;
         loop {
@@ -392,24 +388,26 @@ impl NetworkWorker {
                     debug!("invalid key {}", id & !EXT);
                 }
             }
+            if self.buf.unset_dirty() {
+                while let Some((user_data, unique_id)) = self.recv_retry.pop() {
+                    recv_multi(self, sq, user_data, unique_id);
+                }
+            }
             if ready {
                 cq.sync();
                 if cqueue::CompletionQueue::is_empty(cq) {
-                    for (_, conn2) in &mut self.connections {
-                        let conn = &mut conn2.conn;
-                        match conn.state {
-                            NetworkState::Handshake => {}
-                            NetworkState::Status => {}
-                            NetworkState::Login(..) => {}
-                            NetworkState::Configuration => {}
-                            NetworkState::Play => {}
-                            NetworkState::Disconnect => {}
-                            NetworkState::Close => {}
-                        }
-                    }
+                    self.tick_conn();
                     return;
                 }
             }
+        }
+    }
+
+    fn tick_conn(&mut self) {
+        for (user_data, conn2) in &mut self.connections {
+            let conn = &mut conn2.conn;
+            let _ = user_data;
+            let _ = conn;
         }
     }
 }
@@ -559,10 +557,7 @@ fn handle_read(
         Some(x) => x,
         None => {
             if let Some(group) = cqueue::buffer_select(flags) {
-                unsafe {
-                    nw.buf.add(group);
-                    nw.buf.advance();
-                }
+                unsafe { nw.buf.add(group) }
             }
             warn!("invalid key entity={user_data}");
             return;
@@ -660,10 +655,7 @@ fn handle_read(
                 break;
             }
         }
-        unsafe {
-            nw.buf.add(group);
-            nw.buf.advance();
-        }
+        unsafe { nw.buf.add(group) }
     } else if result > 0 {
         debug!("no buffer group entity={user_data}");
     }

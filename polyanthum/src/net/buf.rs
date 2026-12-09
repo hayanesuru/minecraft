@@ -7,6 +7,7 @@ pub struct Buf {
     ring: MmapMut,
     tail: u16,
     n: u16,
+    dirty: bool,
 }
 
 impl Buf {
@@ -28,12 +29,12 @@ impl Buf {
             tail: 0,
             n: n as u16,
             m,
+            dirty: false,
         };
         unsafe {
             for i in 0..buf.len() {
                 buf.add(i);
             }
-            buf.advance();
         }
         Ok(buf)
     }
@@ -62,15 +63,26 @@ impl Buf {
             slot.set_len(self.m as u32);
             slot.set_bid(buf_id);
             self.tail = self.tail.wrapping_add(1);
+            self.advance();
+            self.dirty = true;
         }
     }
 
-    pub unsafe fn advance(&mut self) {
+    unsafe fn advance(&mut self) {
         unsafe {
             core::sync::atomic::AtomicU16::from_ptr(
                 BufRingEntry::tail(self.ring.as_mut_ptr().cast::<BufRingEntry>()).cast_mut(),
             )
             .store(self.tail, core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn unset_dirty(&mut self) -> bool {
+        if self.dirty {
+            self.dirty = false;
+            true
+        } else {
+            false
         }
     }
 }
