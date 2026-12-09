@@ -71,8 +71,7 @@ enum ExtOp {
     CancelRecv,
     CancelSend,
     SetSockOpt,
-    /// `unique_id` of the connection that sent the request
-    HasJoined(u64),
+    HasJoined,
 }
 
 struct ConnectionAndRecv {
@@ -384,9 +383,7 @@ impl NetworkWorker {
                         ExtOp::CancelRecv => handle_cancel_recv(self, sq, entity, result),
                         ExtOp::CancelSend => handle_cancel_send(self, sq, entity, result),
                         ExtOp::SetSockOpt => handle_setsockopt(self, sq, entity, result),
-                        ExtOp::HasJoined(unique_id) => {
-                            handle_has_joined(self, sq, entity, unique_id, result)
-                        }
+                        ExtOp::HasJoined => handle_has_joined(self, sq, entity, result),
                     }
                     if !cqueue::more(flags) {
                         let _ = self.ext.try_remove((id & !EXT) as usize);
@@ -794,7 +791,6 @@ fn handle_has_joined(
     nw: &mut NetworkWorker,
     sq: &mut squeue::SubmissionQueue,
     user_data: u64,
-    unique_id: u64,
     result: i32,
 ) {
     info!("handle_has_joined");
@@ -806,11 +802,6 @@ fn handle_has_joined(
         }
     };
     let conn = &mut conn2.conn;
-    // the slot may have been reused by another connection since the request
-    if conn.unique_id != unique_id {
-        debug!("stale authentication entity={user_data}");
-        return;
-    }
     let cb = match conn.has_joined.as_ref() {
         Some(x) => match x.get() {
             Some(c) => c,
