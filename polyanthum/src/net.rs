@@ -46,6 +46,7 @@ pub struct NetworkHandler {
 pub struct NetworkWorker {
     listener: TcpListener,
     accept_retry: bool,
+    recv_retry: Vec<(u64, u64)>,
     backlog: VecDeque<squeue::Entry>,
     connections: Slab<ConnectionAndRecv>,
     buf: Buf,
@@ -236,6 +237,7 @@ impl NetworkHandler {
         let mut nw = NetworkWorker {
             listener,
             accept_retry: true,
+            recv_retry: Vec::new(),
             backlog,
             connections: Slab::with_capacity(4096),
             buf,
@@ -315,6 +317,32 @@ impl NetworkWorker {
         if self.accept_retry {
             self.accept_retry = false;
             accept(self, sq);
+        }
+        // re-arm receives that ran out of buffers on a previous tick
+        for (k, unique_id) in core::mem::take(&mut self.recv_retry) {
+            let Some(conn2) = self.connections.get_mut(k as usize) else {
+                continue;
+            };
+            let conn = &mut conn2.conn;
+            if conn.unique_id != unique_id
+                || matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
+                || conn.recv_op.is_some()
+            {
+                continue;
+            }
+            let Some(so) = conn.so.as_ref() else {
+                continue;
+            };
+            debug!("retrying recv entity={k}");
+            conn.recv_op = OpData::new(k);
+            unsafe {
+                op(
+                    opcode::RecvMulti::new(fd(so), self.buf.group()).build(),
+                    k,
+                    sq,
+                    &mut self.backlog,
+                );
+            }
         }
 
         let mut ready = false;
@@ -594,6 +622,7 @@ fn handle_read(
                         online_mode: nw.online_mode,
                         fd: nw.fd,
                         ext: &mut nw.ext,
+                        user_data,
                     };
                     match conn2.recv.read(s, h) {
                         Ok(_) => {}
@@ -655,6 +684,12 @@ fn handle_read(
         }
     }
     if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
+        && !cqueue::more(flags)
+        && result == -libc::ENOBUFS
+    {
+        // retry on a later tick so the worker can return buffers first
+        nw.recv_retry.push((user_data, conn.unique_id));
+    } else if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
         && !cqueue::more(flags)
         && let Some(so) = conn.so.as_ref()
     {

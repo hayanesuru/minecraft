@@ -29,6 +29,7 @@ pub struct Handler<'a> {
     pub online_mode: bool,
     pub fd: Fd,
     pub ext: &'a mut Slab<(u64, ExtOp)>,
+    pub user_data: u64,
 }
 
 #[must_use]
@@ -186,13 +187,7 @@ impl LoginHandler for Handler<'_> {
         let mut buf = [0u8; 41];
         let dig =
             unsafe { core::str::from_utf8_unchecked(auth_digest(&mut hash.into(), &mut buf)) };
-        let user_data = match self.conn.recv_op.get() {
-            Some(x) => x,
-            None => {
-                self.conn.state = NetworkState::Disconnect;
-                return;
-            }
-        };
+        let user_data = self.user_data;
         let cb = Arc::new(OnceLock::new());
         let op = ext(ExtOp::HasJoined, self.ext, user_data);
         let x = self.http.send(Task::HasJoined(HasJoined {
