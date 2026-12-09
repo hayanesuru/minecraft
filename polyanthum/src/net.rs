@@ -698,10 +698,14 @@ fn handle_read(
     }
     if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
         && !cqueue::more(flags)
-        && result == -libc::ENOBUFS
     {
-        // retry on a later tick so the worker can return buffers first
-        nw.recv_retry.push((user_data, conn.unique_id));
+        let unique_id = conn.unique_id;
+        if result == -libc::ENOBUFS {
+            // retry on a later tick so the worker can return buffers first
+            nw.recv_retry.push((user_data, unique_id));
+        } else {
+            recv_multi(nw, sq, user_data, unique_id);
+        }
     }
 }
 
