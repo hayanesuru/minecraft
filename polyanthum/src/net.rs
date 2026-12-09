@@ -319,30 +319,8 @@ impl NetworkWorker {
             accept(self, sq);
         }
         // re-arm receives that ran out of buffers on a previous tick
-        for (k, unique_id) in core::mem::take(&mut self.recv_retry) {
-            let Some(conn2) = self.connections.get_mut(k as usize) else {
-                continue;
-            };
-            let conn = &mut conn2.conn;
-            if conn.unique_id != unique_id
-                || matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
-                || conn.recv_op.is_some()
-            {
-                continue;
-            }
-            let Some(so) = conn.so.as_ref() else {
-                continue;
-            };
-            debug!("retrying recv entity={k}");
-            conn.recv_op = OpData::new(k);
-            unsafe {
-                op(
-                    opcode::RecvMulti::new(fd(so), self.buf.group()).build(),
-                    k,
-                    sq,
-                    &mut self.backlog,
-                );
-            }
+        while let Some((user_data, unique_id)) = self.recv_retry.pop() {
+            recv_multi(self, sq, user_data, unique_id);
         }
 
         let mut ready = false;
@@ -444,6 +422,41 @@ fn accept(nw: &mut NetworkWorker, sq: &mut squeue::SubmissionQueue) {
             sq,
             &mut nw.backlog,
         )
+    }
+}
+
+fn recv_multi(
+    nw: &mut NetworkWorker,
+    sq: &mut squeue::SubmissionQueue,
+    user_data: u64,
+    unique_id: u64,
+) {
+    let conn2 = match nw.connections.get_mut(user_data as usize) {
+        Some(x) => x,
+        None => {
+            warn!("invalid key entity={user_data}");
+            return;
+        }
+    };
+    let conn = &mut conn2.conn;
+    if conn.unique_id != unique_id
+        || matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
+        || conn.recv_op.is_some()
+    {
+        return;
+    }
+    let Some(so) = conn.so.as_ref() else {
+        return;
+    };
+    debug!("retrying recv entity={user_data}");
+    conn.recv_op = OpData::new(user_data);
+    unsafe {
+        op(
+            opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
+            user_data,
+            sq,
+            &mut nw.backlog,
+        );
     }
 }
 
@@ -689,20 +702,6 @@ fn handle_read(
     {
         // retry on a later tick so the worker can return buffers first
         nw.recv_retry.push((user_data, conn.unique_id));
-    } else if !matches!(conn.state, NetworkState::Close | NetworkState::Disconnect)
-        && !cqueue::more(flags)
-        && let Some(so) = conn.so.as_ref()
-    {
-        debug!("retrying recv entity={user_data}");
-        conn.recv_op = OpData::new(user_data);
-        unsafe {
-            op(
-                opcode::RecvMulti::new(fd(so), nw.buf.group()).build(),
-                user_data,
-                sq,
-                &mut nw.backlog,
-            );
-        }
     }
 }
 
