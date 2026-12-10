@@ -17,7 +17,7 @@ use crate::net::buf::Buf;
 use crate::net::cancel::{handle_cancel_recv, handle_cancel_send, handle_close, on_close};
 use crate::net::has_joined::handle_has_joined;
 use crate::net::op_data::OpData;
-use crate::net::packet::{PacketReader, PacketWriter};
+use crate::net::packet::{Compressor, Decompressor, PacketReader, PacketWriter};
 use crate::rng::WyRand;
 use crate::signal::{running, stop};
 use alloc::collections::VecDeque;
@@ -25,8 +25,10 @@ use alloc::sync::Arc;
 use core::net::Ipv6Addr;
 use core::time::Duration;
 use haya_protocol::profile::GameProfile;
+use haya_protocol::types::Id;
 use io_uring::types::{Fd, TimeoutFlags, Timespec};
 use io_uring::{IoUring, Submitter, cqueue, opcode, squeue};
+use mser::Write;
 use slab::Slab;
 use std::io::{Error, Result};
 use std::net::{TcpListener, TcpStream};
@@ -43,12 +45,24 @@ pub struct NetworkHandler {
     nw: NetworkWorker,
 }
 
+struct PacketSender<'a> {
+    w: &'a mut PacketWriter,
+    c: &'a mut Compressor,
+}
+
+impl<'a> PacketSender<'a> {
+    #[inline]
+    pub fn write<T: Id + Write + ?Sized>(&mut self, data: &T) {
+        self.w.write(data, self.c);
+    }
+}
+
 pub struct NetworkWorker {
     listener: TcpListener,
     accept_retry: bool,
     recv_retry: Vec<(u64, u64)>,
     backlog: VecDeque<squeue::Entry>,
-    connections: Slab<ConnectionAndRecv>,
+    connections: Slab<ConnectionAndCodec>,
     buf: Buf,
     ext: Slab<(u64, ExtOp)>,
     c: Config,
@@ -59,6 +73,8 @@ pub struct NetworkWorker {
     http: mpsc::Sender<Task>,
     fd: Fd,
     next_id: u64,
+    compressor: Compressor,
+    decompressor: Decompressor,
 }
 
 #[derive(Clone, Copy)]
@@ -71,8 +87,9 @@ enum ExtOp {
     HasJoined,
 }
 
-struct ConnectionAndRecv {
+struct ConnectionAndCodec {
     recv: PacketReader,
+    send: PacketWriter,
     conn: Connection,
 }
 
@@ -83,7 +100,6 @@ struct Connection {
     state: NetworkState,
     profile: Option<GameProfile>,
     challenge: [u8; 4],
-    send: PacketWriter,
     recv_op: OpData,
     send_op: OpData,
     unique_id: u64,
@@ -187,6 +203,12 @@ impl NetworkHandler {
             buf,
             ext: Slab::with_capacity(4096),
             status: String::with_capacity(128),
+            compressor: Compressor::new(if c.network_compression_level < 0 {
+                4
+            } else {
+                c.network_compression_level.min(9)
+            }),
+            decompressor: Decompressor::new(),
             c,
             key,
             der,
@@ -434,13 +456,17 @@ fn handle_read(
         let mut s = unsafe { nw.buf.get(group as usize, result as usize) };
         loop {
             let prev = conn.state;
+            let w = PacketSender {
+                w: &mut conn2.send,
+                c: &mut nw.compressor,
+            };
             match conn.state {
                 NetworkState::Handshake => {
                     let h = handshake::Handler {
                         state: &mut conn.state,
                         allow_transfer: nw.c.allow_transfer,
                     };
-                    match conn2.recv.read(s, h) {
+                    match conn2.recv.read(s, &mut nw.decompressor, h) {
                         Ok(_) => {}
                         Err(_) => {
                             debug!("protocol error");
@@ -450,10 +476,10 @@ fn handle_read(
                 }
                 NetworkState::Status => {
                     let h = status::Handler {
-                        w: &mut conn.send,
+                        w,
                         status: &nw.status,
                     };
-                    match conn2.recv.read(s, h) {
+                    match conn2.recv.read(s, &mut nw.decompressor, h) {
                         Ok(_) => {}
                         Err(_) => {
                             debug!("protocol error");
@@ -466,6 +492,7 @@ fn handle_read(
                     let mut enable_compress = false;
                     let h = login::Handler {
                         conn,
+                        w,
                         rng: &mut nw.rng,
                         der: &nw.der,
                         key: &nw.key,
@@ -476,10 +503,9 @@ fn handle_read(
                         fd: nw.fd,
                         ext: &mut nw.ext,
                         user_data,
-                        level: nw.c.network_compression_level,
                         threshold: nw.c.network_compression_threshold,
                     };
-                    match conn2.recv.read(s, h) {
+                    match conn2.recv.read(s, &mut nw.decompressor, h) {
                         Ok(_) => {}
                         Err(_) => {
                             debug!("protocol error");
@@ -488,7 +514,7 @@ fn handle_read(
                     };
                     if let Some(k) = secret_key {
                         conn2.recv.enable_encryption(k);
-                        conn.send.enable_encryption(k);
+                        conn2.send.enable_encryption(k);
                     }
                     if enable_compress {
                         conn2.recv.enable_compress();
@@ -513,7 +539,7 @@ fn handle_read(
         debug!("no buffer group entity={user_data}");
     }
     if let NetworkState::Disconnect = conn.state
-        && conn.send.is_empty()
+        && conn2.send.is_empty()
         && conn.send_op.is_none()
     {
         conn.state = NetworkState::Close;
@@ -522,13 +548,13 @@ fn handle_read(
         on_close(closing, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
         return;
     }
-    if !conn.send.is_empty()
+    if !conn2.send.is_empty()
         && conn.send_op.is_none()
         && let Some(so) = conn.so.as_ref()
     {
         unsafe {
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
-            let buf = conn.send.flush();
+            let buf = conn2.send.flush();
             op(
                 opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
                 n,
@@ -607,11 +633,11 @@ fn handle_send(
         debug!("write closed entity={user_data}");
         conn.state = NetworkState::Close;
     } else if !closing && let Some(so) = conn.so.as_ref() {
-        conn.send.on_write(result as usize);
+        conn2.send.on_write(result as usize);
         debug!("sent {result}");
-        if !conn.send.is_empty() {
+        if !conn2.send.is_empty() {
             debug!("retrying send entity={user_data}");
-            let buf = conn.send.flush();
+            let buf = conn2.send.flush();
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
             unsafe {
                 op(

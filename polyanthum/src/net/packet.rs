@@ -4,7 +4,7 @@ use mser::{Error, Read, Reader, V21, Write, write_unchecked};
 
 pub struct PacketReader {
     key: Option<Key>,
-    zlib: Option<Decompressor>,
+    zlib: bool,
     iv: [u8; 16],
     buf: Vec<u8>,
     pos: usize,
@@ -15,7 +15,7 @@ impl PacketReader {
     pub fn new(buf: Vec<u8>) -> Self {
         Self {
             key: None,
-            zlib: None,
+            zlib: false,
             iv: [0; 16],
             buf,
             pos: 0,
@@ -29,10 +29,15 @@ impl PacketReader {
     }
 
     pub fn enable_compress(&mut self) {
-        self.zlib = Some(Decompressor::new());
+        self.zlib = true;
     }
 
-    pub fn read(&mut self, s: &mut [u8], mut h: impl super::H) -> Result<(), Error> {
+    pub fn read(
+        &mut self,
+        s: &mut [u8],
+        dec: &mut Decompressor,
+        mut h: impl super::H,
+    ) -> Result<(), Error> {
         if let Some(dec) = &self.key {
             dec.decode(&mut self.iv, s);
         }
@@ -64,7 +69,7 @@ impl PacketReader {
                 break consumed;
             };
 
-            if let Some(zlib) = self.zlib.as_mut() {
+            if self.zlib {
                 let mut fr = Reader::new(f);
                 let uncompressed = V21::read(&mut fr)?.0 as usize;
                 let body = unsafe { fr.peek_slice_unchecked(fr.len()) };
@@ -77,7 +82,7 @@ impl PacketReader {
                     if uncompressed > self.scratch.len() {
                         self.scratch.resize(uncompressed, 0);
                     }
-                    if zlib.decompress(body, &mut self.scratch[0..uncompressed]) != uncompressed {
+                    if dec.decompress(body, &mut self.scratch[0..uncompressed]) != uncompressed {
                         return Err(Error);
                     }
                     f = &self.scratch;
@@ -104,7 +109,7 @@ impl PacketReader {
 
 pub struct PacketWriter {
     key: Option<Key>,
-    zlib: Option<Compressor>,
+    zlib: bool,
     threshold: usize,
     iv: [u8; 16],
     /// Bytes handed out by `flush`; never modified while a send is pending.
@@ -119,7 +124,7 @@ impl PacketWriter {
     pub fn new(buf: Vec<u8>) -> Self {
         Self {
             key: None,
-            zlib: None,
+            zlib: false,
             threshold: 0,
             iv: [0u8; 16],
             buf,
@@ -134,8 +139,8 @@ impl PacketWriter {
         self.iv = key;
     }
 
-    pub fn enable_compress(&mut self, level: i32, threshold: i32) {
-        self.zlib = Some(Compressor::new(if level < 0 { 4 } else { level.min(9) }));
+    pub fn enable_compress(&mut self, threshold: i32) {
+        self.zlib = true;
         self.threshold = if threshold < 0 {
             usize::MAX
         } else {
@@ -143,13 +148,13 @@ impl PacketWriter {
         };
     }
 
-    pub fn write<T: Id + Write + ?Sized>(&mut self, data: &T) {
+    pub fn write<T: Id + Write + ?Sized>(&mut self, data: &T, c: &mut Compressor) {
         let id = T::ID;
         let id_l = id.len_s();
         let data_l = data.len_s();
         let len = id_l + data_l;
-        let do_c = self.zlib.is_some() && len >= self.threshold;
-        let zero = self.zlib.is_some();
+        let do_c = self.zlib && len >= self.threshold;
+        let zero = self.zlib;
         let ff = len + zero as usize;
         let f = V21(ff as u32);
         let f_len = f.len_s();
@@ -171,18 +176,18 @@ impl PacketWriter {
             s.set_len(s.len() + len);
         }
         if do_c {
-            self.compress(len);
+            self.compress(len, c);
         }
         if let Some(enc) = &self.key {
             enc.encode(&mut self.iv, &mut self.next[start..]);
         }
     }
 
-    fn compress(&mut self, len: usize) {
+    fn compress(&mut self, len: usize, c: &mut Compressor) {
         let start = self.next.len() - len;
-        if let Some(z) = self.zlib.as_mut() {
+        if self.zlib {
             self.compress.clear();
-            z.compress(&self.next[start..], &mut self.compress);
+            c.compress(&self.next[start..], &mut self.compress);
             self.next.truncate(start);
             let dl = V21(len as u32);
             let dl_len = dl.len_s();
@@ -251,13 +256,12 @@ fn read_v21_nonzero(buf: &mut Reader) -> Result<u32, Error> {
     Ok(p)
 }
 
-struct Compressor {
+pub struct Compressor {
     n: miniz_oxide::deflate::core::CompressorOxide,
 }
 
 impl Compressor {
-    #[inline]
-    fn new(level: i32) -> Self {
+    pub fn new(level: i32) -> Self {
         let flags = miniz_oxide::deflate::core::create_comp_flags_from_zip_params(
             level,
             miniz_oxide::DataFormat::Zlib.to_window_bits(),
@@ -302,13 +306,12 @@ impl Compressor {
     }
 }
 
-struct Decompressor {
+pub struct Decompressor {
     n: miniz_oxide::inflate::core::DecompressorOxide,
 }
 
 impl Decompressor {
-    #[inline]
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             n: miniz_oxide::inflate::core::DecompressorOxide::new(),
         }

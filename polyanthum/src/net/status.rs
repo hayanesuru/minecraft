@@ -1,11 +1,11 @@
-use crate::net::packet::PacketWriter;
+use crate::net::PacketSender;
 use haya_protocol::clientbound::ping::{PongResponse, StatusPongResponse};
 use haya_protocol::clientbound::status::StatusResponse;
 use haya_protocol::serverbound::{StatusHandler, ping, status};
 use mser::Utf8;
 
 pub struct Handler<'a, 'b> {
-    pub w: &'a mut PacketWriter,
+    pub w: PacketSender<'a>,
     pub status: &'b str,
 }
 

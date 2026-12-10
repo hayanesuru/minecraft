@@ -1,7 +1,7 @@
 use crate::net::op_data::OpData;
 use crate::net::packet::{PacketReader, PacketWriter};
 use crate::net::{
-    Connection, ConnectionAndRecv, ExtOp, NetworkState, NetworkWorker, accept, ext, fd, op, oserr,
+    Connection, ConnectionAndCodec, ExtOp, NetworkState, NetworkWorker, accept, ext, fd, op, oserr,
 };
 use core::net::{Ipv6Addr, SocketAddr};
 use io_uring::{cqueue, opcode, squeue};
@@ -80,7 +80,6 @@ pub fn handle_accept(
         port,
         profile: None,
         state: NetworkState::Handshake,
-        send: PacketWriter::new(Vec::new()),
         recv_op: OpData::NONE,
         send_op: OpData::NONE,
         challenge: [0; 4],
@@ -88,8 +87,9 @@ pub fn handle_accept(
         has_joined: None,
     };
     nw.next_id += 1;
-    let conn = ConnectionAndRecv {
+    let conn = ConnectionAndCodec {
         recv: PacketReader::new(Vec::new()),
+        send: PacketWriter::new(Vec::new()),
         conn: c,
     };
     info!(

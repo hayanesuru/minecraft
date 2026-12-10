@@ -74,24 +74,29 @@ pub fn handle_has_joined(
                 .collect::<Vec<_>>();
 
             if nw.c.network_compression_threshold >= 0 {
-                conn.send.write(&LoginCompression {
-                    compression_threshold: nw.c.network_compression_threshold as u32,
-                });
-                conn.send.enable_compress(
-                    nw.c.network_compression_level,
-                    nw.c.network_compression_threshold,
+                conn2.send.write(
+                    &LoginCompression {
+                        compression_threshold: nw.c.network_compression_threshold as u32,
+                    },
+                    &mut nw.compressor,
                 );
+                conn2
+                    .send
+                    .enable_compress(nw.c.network_compression_threshold);
                 conn2.recv.enable_compress();
             }
 
-            conn.send.write(&LoginFinished {
-                game_profile: GameProfileRef {
-                    id: resp.id,
-                    name: Utf8(&profile.name),
-                    properties: PropertyMapRef(List::Borrowed(&properties)),
+            conn2.send.write(
+                &LoginFinished {
+                    game_profile: GameProfileRef {
+                        id: resp.id,
+                        name: Utf8(&profile.name),
+                        properties: PropertyMapRef(List::Borrowed(&properties)),
+                    },
+                    session_id: resp.id,
                 },
-                session_id: resp.id,
-            });
+                &mut nw.compressor,
+            );
             conn.profile = Some(profile);
 
             conn.state = NetworkState::Login(LoginState::Switch);
@@ -99,18 +104,21 @@ pub fn handle_has_joined(
         _ => {
             debug!("authentication failed entity={user_data} {}", oserr(result));
             if conn.state == NetworkState::Login(LoginState::Auth) {
-                conn.send.write(&LoginDisconnect {
-                    reason: ComponentJson(Utf8(
-                        "{\"translate\":\"multiplayer.disconnect.unverified_username\"}",
-                    )),
-                });
+                conn2.send.write(
+                    &LoginDisconnect {
+                        reason: ComponentJson(Utf8(
+                            "{\"translate\":\"multiplayer.disconnect.unverified_username\"}",
+                        )),
+                    },
+                    &mut nw.compressor,
+                );
             }
             conn.state = NetworkState::Disconnect;
         }
     }
 
     if let NetworkState::Disconnect = conn.state
-        && conn.send.is_empty()
+        && conn2.send.is_empty()
         && conn.send_op.is_none()
     {
         conn.state = NetworkState::Close;
@@ -119,13 +127,13 @@ pub fn handle_has_joined(
         on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
         return;
     }
-    if !conn.send.is_empty()
+    if !conn2.send.is_empty()
         && conn.send_op.is_none()
         && let Some(so) = conn.so.as_ref()
     {
         unsafe {
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
-            let buf = conn.send.flush();
+            let buf = conn2.send.flush();
             op(
                 opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
                 n,
