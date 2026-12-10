@@ -5,7 +5,7 @@ use alloc::sync::Arc;
 use haya_collection::List;
 use haya_nbt::StringTag;
 use haya_protocol::ComponentJson;
-use haya_protocol::clientbound::login::{Hello, LoginDisconnect, LoginFinished};
+use haya_protocol::clientbound::login::{Hello, LoginCompression, LoginDisconnect, LoginFinished};
 use haya_protocol::profile::{
     GameProfile, GameProfileRef, PlayerSkinPatch, PropertyMap, PropertyMapRef,
 };
@@ -98,6 +98,9 @@ impl LoginHandler for Handler<'_> {
             };
             self.conn.state = NetworkState::Login(LoginState::Switch);
             if self.threshold >= 0 {
+                self.w.write(&LoginCompression {
+                    compression_threshold: self.threshold as u32,
+                });
                 self.w.w.enable_compress(self.threshold);
                 *self.enable_compress = true;
             }
