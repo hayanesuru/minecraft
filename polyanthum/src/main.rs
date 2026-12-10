@@ -22,10 +22,6 @@ mod rng;
 mod server;
 mod signal;
 
-#[global_allocator]
-#[cfg(not(miri))]
-static ALLOC: ::mimalloc::MiMalloc = ::mimalloc::MiMalloc;
-
 fn main() {
     signal::init();
     let h = logger::init();

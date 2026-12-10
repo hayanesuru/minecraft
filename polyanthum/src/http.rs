@@ -3,7 +3,7 @@ pub mod has_joined;
 use crate::http::has_joined::HasJoinedCallback;
 use crate::signal::{running, stop};
 use alloc::collections::VecDeque;
-use alloc::sync::Weak;
+use alloc::sync::{Arc, Weak};
 use core::time::Duration;
 use io_uring::squeue::{Entry, Flags};
 use io_uring::types::Fd;
@@ -12,6 +12,7 @@ use std::io::Error;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use ureq::Agent;
+use ureq::tls::{TlsConfig, TlsProvider};
 
 fn oserr(e: i32) -> Error {
     Error::from_raw_os_error(-e)
@@ -60,6 +61,13 @@ impl HttpClient {
     pub fn new(has_joined: Box<str>, recv: Receiver<Task>) -> std::io::Result<Self> {
         let agent = Agent::new_with_config(
             Agent::config_builder()
+                .tls_config(
+                    TlsConfig::builder()
+                        .provider(TlsProvider::Rustls)
+                        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
+                        .root_certs(ureq::tls::RootCerts::WebPki)
+                        .build(),
+                )
                 .timeout_global(Some(Duration::from_secs(10)))
                 .build(),
         );

@@ -31,7 +31,7 @@ log = { version = "0", features = [
 libc = "0"
 parking_lot = "0"
 equivalent = "1"
-rand_core = { version = "0.10.1" }
+rand_core = { version = "0.10" }
 miniz_oxide = { version = "0", features = ["simd", "std"] }
 hashbrown = "0"
 bumpalo = "3"
@@ -39,7 +39,6 @@ memmap2 = "0"
 thread-priority = "3"
 
 simd-adler32 = "0"
-mimalloc = "0"
 getargs = "0"
 md-5 = "0"
 base64 = "0"
@@ -48,9 +47,18 @@ io-uring = { version = "0", features = ["io_safety"] }
 rsa = { version = "0.10.0-rc.20", features = ["pkcs1v15", "sha1"] }
 
 rand = "0"
-ureq = "3"
+ureq = { version = "3.6", features = [
+    "rustls-no-provider",
+    "rustls-webpki-roots",
+], default-features = false }
+rustls = { version = "0.23", default-features = false, features = [
+    "std",
+    "tls12",
+] }
+rustls-rustcrypto = { version = "0.1.0-pre.0" }
 http = "1"
 chacha20 = { version = "0", features = ["rng"], default-features = false }
+curve25519-dalek = { version = "5", features = ["precomputed-tables"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0", features = [
