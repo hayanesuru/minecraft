@@ -544,56 +544,55 @@ fn dec_quoted_str<'a>(n: &mut Reader, buf: &'a mut Vec<u8>, quote: u8) -> Result
         if n.read_byte()? != ESCAPE {
             break;
         }
-        let ch = escape_quoted(n)?;
+        let b = n.read_byte()?;
+        let ch = match b {
+            ESCAPE => '\\',
+            b'\'' => '\'',
+            b'"' => '"',
+            b'b' => '\x08',
+            b't' => '\t',
+            b'r' => '\r',
+            b'f' => '\x0c',
+            b'n' => '\n',
+            b'x' => match dec_char2(*n.read_array()?) {
+                Some(x) => x,
+                None => return Err(Error),
+            },
+            b'u' => match dec_char4(*n.read_array()?) {
+                Some(x) => x,
+                None => return Err(Error),
+            },
+            b'U' => match dec_char8(*n.read_array()?) {
+                Some(x) => x,
+                None => return Err(Error),
+            },
+            // b'N' => unsafe {
+            //     if b'{' != n.peek_byte()? {
+            //         return Err(Error);
+            //     }
+            //     n.advance(1);
+            //     let ptr = n.memchr(b'}');
+            //     if n.end_from(ptr) {
+            //         return Err(Error);
+            //     }
+            //     let bytes = n.read_slice_from(ptr);
+            //     let name = from_utf8_unchecked(bytes).trim_ascii();
+            //     n.advance(1);
+            //     match unicode_names2::character(name) {
+            //         Some(x) => x,
+            //         None => return Err(Error),
+            //     }
+            // },
+            _ => {
+                buf.push(ESCAPE);
+                buf.push(b);
+                continue;
+            }
+        };
         let s = ch.encode_utf8(&mut tmp);
         buf.extend(s.as_bytes());
     }
     unsafe { Ok(buf.get_unchecked(begin..)) }
-}
-
-fn escape_quoted(n: &mut Reader) -> Result<char, Error> {
-    match n.read_byte()? {
-        ESCAPE => Ok('\\'),
-        b'\'' => Ok('\''),
-        b'"' => Ok('"'),
-        b'b' => Ok('\x08'),
-        b't' => Ok('\t'),
-        b'r' => Ok('\r'),
-        b'f' => Ok('\x0c'),
-        b'n' => Ok('\n'),
-        b'x' => match dec_char2(*n.read_array()?) {
-            Some(x) => Ok(x),
-            None => Err(Error),
-        },
-        b'u' => match dec_char4(*n.read_array()?) {
-            Some(x) => Ok(x),
-            None => Err(Error),
-        },
-        b'U' => match dec_char8(*n.read_array()?) {
-            Some(x) => Ok(x),
-            None => Err(Error),
-        },
-        b'N' => unsafe {
-            if b'{' == n.peek_byte()? {
-                n.advance(1);
-                let ptr = n.memchr(b'}');
-                if !n.end_from(ptr) {
-                    let name = from_utf8_unchecked(n.read_slice_from(ptr)).trim_ascii();
-                    n.advance(1);
-                    if let Some(x) = unicode_names2::character(name) {
-                        Ok(x)
-                    } else {
-                        Err(Error)
-                    }
-                } else {
-                    Err(Error)
-                }
-            } else {
-                Err(Error)
-            }
-        },
-        _ => Err(Error),
-    }
 }
 
 fn dec_char2([a, b]: [u8; 2]) -> Option<char> {
