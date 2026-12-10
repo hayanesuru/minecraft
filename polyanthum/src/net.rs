@@ -1,36 +1,38 @@
+mod accept;
 mod buf;
 mod cancel;
 mod configuration;
 mod handshake;
+mod has_joined;
 mod login;
+mod op_data;
 mod packet;
 mod status;
 
 use crate::config::Config;
 use crate::http::Task;
 use crate::http::has_joined::HasJoinedCallback;
+use crate::net::accept::handle_accept;
 use crate::net::buf::Buf;
 use crate::net::cancel::{handle_cancel_recv, handle_cancel_send, handle_close, on_close};
-use crate::net::packet::{PacketReader, PacketWriter};
+use crate::net::has_joined::handle_has_joined;
+use crate::net::op_data::OpData;
+use crate::net::packet::{Compressor, Decompressor, PacketReader, PacketWriter};
 use crate::rng::WyRand;
 use crate::signal::{running, stop};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use core::net::{Ipv6Addr, SocketAddr};
+use core::net::Ipv6Addr;
 use core::time::Duration;
-use haya_collection::List;
-use haya_protocol::ComponentJson;
-use haya_protocol::clientbound::login::{LoginDisconnect, LoginFinished};
-use haya_protocol::profile::{
-    GameProfile, GameProfileRef, PlayerSkinPatch, PropertyMapRef, PropertyRef,
-};
+use haya_protocol::profile::GameProfile;
+use haya_protocol::types::Id;
 use io_uring::types::{Fd, TimeoutFlags, Timespec};
 use io_uring::{IoUring, Submitter, cqueue, opcode, squeue};
-use mser::Utf8;
+use mser::Write;
 use slab::Slab;
 use std::io::{Error, Result};
 use std::net::{TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::sync::{OnceLock, mpsc};
 use std::time::SystemTime;
 
@@ -43,18 +45,27 @@ pub struct NetworkHandler {
     nw: NetworkWorker,
 }
 
+struct PacketSender<'a> {
+    w: &'a mut PacketWriter,
+    c: &'a mut Compressor,
+}
+
+impl<'a> PacketSender<'a> {
+    #[inline]
+    pub fn write<T: Id + Write + ?Sized>(&mut self, data: &T) {
+        self.w.write(data, self.c);
+    }
+}
+
 pub struct NetworkWorker {
     listener: TcpListener,
     accept_retry: bool,
     recv_retry: Vec<(u64, u64)>,
     backlog: VecDeque<squeue::Entry>,
-    connections: Slab<ConnectionAndRecv>,
+    connections: Slab<ConnectionAndCodec>,
     buf: Buf,
     ext: Slab<(u64, ExtOp)>,
-    max_players: u32,
-    online_mode: bool,
-    allow_transfer: bool,
-    motd: Box<str>,
+    c: Config,
     status: String,
     key: rsa::PrivateKey,
     der: Vec<u8>,
@@ -62,6 +73,8 @@ pub struct NetworkWorker {
     http: mpsc::Sender<Task>,
     fd: Fd,
     next_id: u64,
+    compressor: Compressor,
+    decompressor: Decompressor,
 }
 
 #[derive(Clone, Copy)]
@@ -74,8 +87,9 @@ enum ExtOp {
     HasJoined,
 }
 
-struct ConnectionAndRecv {
+struct ConnectionAndCodec {
     recv: PacketReader,
+    send: PacketWriter,
     conn: Connection,
 }
 
@@ -86,65 +100,10 @@ struct Connection {
     state: NetworkState,
     profile: Option<GameProfile>,
     challenge: [u8; 4],
-    send: PacketWriter,
     recv_op: OpData,
     send_op: OpData,
     unique_id: u64,
     has_joined: Option<Arc<OnceLock<HasJoinedCallback>>>,
-}
-
-#[derive(Clone, Copy)]
-struct OpData {
-    n: u64,
-    w: bool,
-}
-
-impl OpData {
-    pub const NONE: Self = OpData {
-        n: u64::MAX,
-        w: false,
-    };
-
-    pub const fn new(n: u64) -> Self {
-        Self { n, w: true }
-    }
-
-    pub const fn cancel(&mut self) {
-        self.n = u64::MAX;
-    }
-
-    pub const fn start(&mut self) {
-        self.w = true;
-    }
-
-    pub const fn stop(&mut self) {
-        self.w = false;
-    }
-
-    pub const fn running(&self) -> bool {
-        self.w
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn get(self) -> Option<u64> {
-        match self.n {
-            u64::MAX => None,
-            x => Some(x),
-        }
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn is_none(self) -> bool {
-        self.n == u64::MAX
-    }
-
-    #[inline]
-    #[must_use]
-    pub const fn is_some(self) -> bool {
-        self.n != u64::MAX
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,6 +112,7 @@ pub enum NetworkState {
     Status,
     Login(LoginState),
     Configuration,
+    #[allow(dead_code)]
     Play,
     Disconnect,
     Close,
@@ -243,10 +203,13 @@ impl NetworkHandler {
             buf,
             ext: Slab::with_capacity(4096),
             status: String::with_capacity(128),
-            max_players: c.max_players,
-            motd: c.motd,
-            online_mode: c.online_mode,
-            allow_transfer: c.allow_transfer,
+            compressor: Compressor::new(if c.network_compression_level < 0 {
+                4
+            } else {
+                c.network_compression_level.min(9)
+            }),
+            decompressor: Decompressor::new(),
+            c,
             key,
             der,
             rng: WyRand::new(rand::Rng::next_u64(&mut r)),
@@ -254,7 +217,7 @@ impl NetworkHandler {
             fd: Fd(ring.as_raw_fd()),
             next_id: 0,
         };
-        status::create_status(&mut nw.status, nw.max_players, 0, &nw.motd, false);
+        status::create_status(&mut nw.status, nw.c.max_players, 0, &nw.c.motd, false);
         Ok(Self { ring, nw })
     }
 
@@ -451,97 +414,6 @@ fn recv_multi(
     }
 }
 
-fn handle_accept(
-    nw: &mut NetworkWorker,
-    sq: &mut squeue::SubmissionQueue,
-    result: i32,
-    flags: u32,
-) {
-    if !cqueue::more(flags) {
-        if result >= 0 {
-            accept(nw, sq);
-        } else if matches!(
-            -result,
-            libc::EBUSY
-                | libc::EMFILE
-                | libc::ENFILE
-                | libc::ECONNABORTED
-                | libc::ENETDOWN
-                | libc::EPROTO
-                | libc::ENOPROTOOPT
-                | libc::EHOSTDOWN
-                | libc::ENONET
-                | libc::EHOSTUNREACH
-                | libc::EOPNOTSUPP
-                | libc::ENETUNREACH
-                | libc::ENOBUFS
-                | libc::ENOMEM
-        ) {
-            nw.accept_retry = true;
-        }
-    }
-    if result == -libc::EBUSY {
-        return;
-    }
-    if result < 0 {
-        error!("listener accept failed {}", oserr(result));
-        return;
-    }
-    let so = unsafe { TcpStream::from_raw_fd(result) };
-    let (ip, port) = match so.peer_addr() {
-        Ok(x) => match x {
-            SocketAddr::V6(y) => (*y.ip(), y.port()),
-            SocketAddr::V4(y) => (y.ip().to_ipv6_mapped(), y.port()),
-        },
-        Err(e) => {
-            warn!("failed to get peer addr {e}");
-            (Ipv6Addr::LOCALHOST, 0)
-        }
-    };
-
-    let entry = nw.connections.vacant_entry();
-    let k = entry.key() as u64;
-    unsafe {
-        const VAL: libc::c_int = 1;
-        op(
-            opcode::SetSockOpt::new(
-                fd(&so),
-                libc::SOL_TCP as _,
-                libc::TCP_NODELAY as _,
-                &VAL as *const libc::c_int as *const libc::c_void,
-                4,
-            )
-            .build(),
-            ext(ExtOp::SetSockOpt, &mut nw.ext, k),
-            sq,
-            &mut nw.backlog,
-        );
-    }
-    let c = Connection {
-        so: Some(so),
-        ip,
-        port,
-        profile: None,
-        state: NetworkState::Handshake,
-        send: PacketWriter::new(Vec::new()),
-        recv_op: OpData::NONE,
-        send_op: OpData::NONE,
-        challenge: [0; 4],
-        unique_id: nw.next_id,
-        has_joined: None,
-    };
-    nw.next_id += 1;
-    let conn = ConnectionAndRecv {
-        recv: PacketReader::new(Vec::new()),
-        conn: c,
-    };
-    info!(
-        "accept ip={}, port={}, entity={}",
-        conn.conn.ip, conn.conn.port, k
-    );
-    entry.insert(conn);
-}
-
 fn handle_read(
     nw: &mut NetworkWorker,
     sq: &mut squeue::SubmissionQueue,
@@ -584,13 +456,17 @@ fn handle_read(
         let mut s = unsafe { nw.buf.get(group as usize, result as usize) };
         loop {
             let prev = conn.state;
+            let w = PacketSender {
+                w: &mut conn2.send,
+                c: &mut nw.compressor,
+            };
             match conn.state {
                 NetworkState::Handshake => {
                     let h = handshake::Handler {
                         state: &mut conn.state,
-                        allow_transfer: nw.allow_transfer,
+                        allow_transfer: nw.c.allow_transfer,
                     };
-                    match conn2.recv.read(s, h) {
+                    match conn2.recv.read(s, &mut nw.decompressor, h) {
                         Ok(_) => {}
                         Err(_) => {
                             debug!("protocol error");
@@ -600,10 +476,10 @@ fn handle_read(
                 }
                 NetworkState::Status => {
                     let h = status::Handler {
-                        w: &mut conn.send,
+                        w,
                         status: &nw.status,
                     };
-                    match conn2.recv.read(s, h) {
+                    match conn2.recv.read(s, &mut nw.decompressor, h) {
                         Ok(_) => {}
                         Err(_) => {
                             debug!("protocol error");
@@ -613,19 +489,23 @@ fn handle_read(
                 }
                 NetworkState::Login(..) => {
                     let mut secret_key = None;
+                    let mut enable_compress = false;
                     let h = login::Handler {
                         conn,
+                        w,
                         rng: &mut nw.rng,
                         der: &nw.der,
                         key: &nw.key,
                         secret_key: &mut secret_key,
+                        enable_compress: &mut enable_compress,
                         http: &nw.http,
-                        online_mode: nw.online_mode,
+                        online_mode: nw.c.online_mode,
                         fd: nw.fd,
                         ext: &mut nw.ext,
                         user_data,
+                        threshold: nw.c.network_compression_threshold,
                     };
-                    match conn2.recv.read(s, h) {
+                    match conn2.recv.read(s, &mut nw.decompressor, h) {
                         Ok(_) => {}
                         Err(_) => {
                             debug!("protocol error");
@@ -634,7 +514,10 @@ fn handle_read(
                     };
                     if let Some(k) = secret_key {
                         conn2.recv.enable_encryption(k);
-                        conn.send.enable_encryption(k);
+                        conn2.send.enable_encryption(k);
+                    }
+                    if enable_compress {
+                        conn2.recv.enable_compress();
                     }
                 }
                 NetworkState::Configuration => {
@@ -656,7 +539,7 @@ fn handle_read(
         debug!("no buffer group entity={user_data}");
     }
     if let NetworkState::Disconnect = conn.state
-        && conn.send.is_empty()
+        && conn2.send.is_empty()
         && conn.send_op.is_none()
     {
         conn.state = NetworkState::Close;
@@ -665,13 +548,13 @@ fn handle_read(
         on_close(closing, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
         return;
     }
-    if !conn.send.is_empty()
+    if !conn2.send.is_empty()
         && conn.send_op.is_none()
         && let Some(so) = conn.so.as_ref()
     {
         unsafe {
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
-            let buf = conn.send.flush();
+            let buf = conn2.send.flush();
             op(
                 opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
                 n,
@@ -750,11 +633,11 @@ fn handle_send(
         debug!("write closed entity={user_data}");
         conn.state = NetworkState::Close;
     } else if !closing && let Some(so) = conn.so.as_ref() {
-        conn.send.on_write(result as usize);
+        conn2.send.on_write(result as usize);
         debug!("sent {result}");
-        if !conn.send.is_empty() {
+        if !conn2.send.is_empty() {
             debug!("retrying send entity={user_data}");
-            let buf = conn.send.flush();
+            let buf = conn2.send.flush();
             let n = ext(ExtOp::Send, &mut nw.ext, user_data);
             unsafe {
                 op(
@@ -772,119 +655,6 @@ fn handle_send(
 
     if let NetworkState::Close = conn.state {
         on_close(closing, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
-    }
-}
-
-fn handle_has_joined(
-    nw: &mut NetworkWorker,
-    sq: &mut squeue::SubmissionQueue,
-    user_data: u64,
-    result: i32,
-) {
-    info!("handle_has_joined");
-    let conn2 = match nw.connections.get_mut(user_data as usize) {
-        Some(x) => x,
-        None => {
-            warn!("invalid key entity={user_data}");
-            return;
-        }
-    };
-    let conn = &mut conn2.conn;
-    let cb = match conn.has_joined.as_ref() {
-        Some(x) => match x.get() {
-            Some(c) => c,
-            None => return,
-        },
-        None => return,
-    };
-    if conn.state == NetworkState::Close || conn.unique_id != cb.id {
-        return;
-    }
-
-    let callback = match conn.has_joined.take() {
-        Some(take) => match Arc::into_inner(take) {
-            Some(mut x) => match x.take() {
-                Some(y) => y,
-                None => return,
-            },
-            None => return,
-        },
-        None => return,
-    };
-
-    match callback.resp {
-        Some(resp) if result >= 0 && conn.state == NetworkState::Login(LoginState::Auth) => {
-            debug!("{} {:?}", resp.id, resp.name);
-            let profile = GameProfile {
-                name: resp.name,
-                id: resp.id,
-                properties: resp.properties,
-                patch: PlayerSkinPatch {
-                    texture: None,
-                    cape: None,
-                    elytra: None,
-                    model: None,
-                },
-            };
-            let properties = profile
-                .properties
-                .0
-                .iter()
-                .map(|x| PropertyRef {
-                    name: Utf8(&x.name),
-                    value: Utf8(&x.value),
-                    signature: x.signature.as_deref().map(Utf8),
-                })
-                .collect::<Vec<_>>();
-            conn.send.write(&LoginFinished {
-                game_profile: GameProfileRef {
-                    id: resp.id,
-                    name: Utf8(&profile.name),
-                    properties: PropertyMapRef(List::Borrowed(&properties)),
-                },
-                session_id: resp.id,
-            });
-            conn.profile = Some(profile);
-            conn.state = NetworkState::Login(LoginState::Switch);
-        }
-        _ => {
-            debug!("authentication failed entity={user_data} {}", oserr(result));
-            if conn.state == NetworkState::Login(LoginState::Auth) {
-                conn.send.write(&LoginDisconnect {
-                    reason: ComponentJson(Utf8(
-                        "{\"translate\":\"multiplayer.disconnect.unverified_username\"}",
-                    )),
-                });
-            }
-            conn.state = NetworkState::Disconnect;
-        }
-    }
-
-    if let NetworkState::Disconnect = conn.state
-        && conn.send.is_empty()
-        && conn.send_op.is_none()
-    {
-        conn.state = NetworkState::Close;
-    }
-    if let NetworkState::Close = conn.state {
-        on_close(false, conn, &mut nw.ext, &mut nw.backlog, sq, user_data);
-        return;
-    }
-    if !conn.send.is_empty()
-        && conn.send_op.is_none()
-        && let Some(so) = conn.so.as_ref()
-    {
-        unsafe {
-            let n = ext(ExtOp::Send, &mut nw.ext, user_data);
-            let buf = conn.send.flush();
-            op(
-                opcode::Send::new(fd(so), buf.as_ptr(), buf.len() as u32).build(),
-                n,
-                sq,
-                &mut nw.backlog,
-            );
-            conn.send_op = OpData::new(n);
-        }
     }
 }
 

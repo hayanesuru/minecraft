@@ -1,11 +1,11 @@
 use crate::http::{HasJoined, Task};
-use crate::net::{Connection, EXT, ExtOp, LoginState, NetworkState, ext};
+use crate::net::{Connection, EXT, ExtOp, LoginState, NetworkState, PacketSender, ext};
 use crate::rng::WyRand;
 use alloc::sync::Arc;
 use haya_collection::List;
 use haya_nbt::StringTag;
 use haya_protocol::ComponentJson;
-use haya_protocol::clientbound::login::{Hello, LoginDisconnect, LoginFinished};
+use haya_protocol::clientbound::login::{Hello, LoginCompression, LoginDisconnect, LoginFinished};
 use haya_protocol::profile::{
     GameProfile, GameProfileRef, PlayerSkinPatch, PropertyMap, PropertyMapRef,
 };
@@ -25,11 +25,14 @@ pub struct Handler<'a> {
     pub der: &'a [u8],
     pub key: &'a rsa::PrivateKey,
     pub secret_key: &'a mut Option<[u8; 16]>,
+    pub enable_compress: &'a mut bool,
     pub http: &'a mpsc::Sender<Task>,
     pub online_mode: bool,
+    pub threshold: i32,
     pub fd: Fd,
     pub ext: &'a mut Slab<(u64, ExtOp)>,
     pub user_data: u64,
+    pub w: PacketSender<'a>,
 }
 
 #[must_use]
@@ -63,7 +66,7 @@ impl LoginHandler for Handler<'_> {
         }: login::Hello<'_>,
     ) {
         if self.conn.state != NetworkState::Login(LoginState::Hello) {
-            self.conn.send.write(&LoginDisconnect {
+            self.w.write(&LoginDisconnect {
                 reason: ComponentJson(Utf8("{\"text\":\"invalid state\"}")),
             });
             self.conn.state = NetworkState::Disconnect;
@@ -72,7 +75,7 @@ impl LoginHandler for Handler<'_> {
         let name1 = name.0;
         if !validate_name(name1) {
             debug!("invalid name {name1}");
-            self.conn.send.write(&LoginDisconnect {
+            self.w.write(&LoginDisconnect {
                 reason: ComponentJson(Utf8(
                     "{\"translate\":\"multiplayer.disconnect.illegal_characters\"}",
                 )),
@@ -94,7 +97,14 @@ impl LoginHandler for Handler<'_> {
                 },
             };
             self.conn.state = NetworkState::Login(LoginState::Switch);
-            self.conn.send.write(&LoginFinished {
+            if self.threshold >= 0 {
+                self.w.write(&LoginCompression {
+                    compression_threshold: self.threshold as u32,
+                });
+                self.w.w.enable_compress(self.threshold);
+                *self.enable_compress = true;
+            }
+            self.w.write(&LoginFinished {
                 game_profile: GameProfileRef {
                     id: profile.id,
                     name: Utf8(name1),
@@ -121,7 +131,7 @@ impl LoginHandler for Handler<'_> {
         });
         self.conn.state = NetworkState::Login(LoginState::Key);
         self.conn.challenge = (self.rng.next() as u32).to_be_bytes();
-        self.conn.send.write(&Hello {
+        self.w.write(&Hello {
             server_id: Utf8(""),
             public_key: ByteArray(self.der),
             challenge: ByteArray(&self.conn.challenge),
@@ -137,7 +147,7 @@ impl LoginHandler for Handler<'_> {
         }: login::Key<'_>,
     ) {
         if !matches!(self.conn.state, NetworkState::Login(LoginState::Key)) {
-            self.conn.send.write(&LoginDisconnect {
+            self.w.write(&LoginDisconnect {
                 reason: ComponentJson(Utf8("{\"text\":\"invalid state\"}")),
             });
             self.conn.state = NetworkState::Disconnect;
@@ -213,7 +223,7 @@ impl LoginHandler for Handler<'_> {
 
     fn custom_query_answer(&mut self, _: login::CustomQueryAnswer<'_>) {
         debug!("unexpected custom_query_answer");
-        self.conn.send.write(&LoginDisconnect {
+        self.w.write(&LoginDisconnect {
             reason: ComponentJson(Utf8("{\"text\":\"not yet implemented\"}")),
         });
         self.conn.state = NetworkState::Disconnect;
@@ -221,7 +231,7 @@ impl LoginHandler for Handler<'_> {
 
     fn login_acknowledged(&mut self, _: login::LoginAcknowledged) {
         if !matches!(self.conn.state, NetworkState::Login(LoginState::Switch)) {
-            self.conn.send.write(&LoginDisconnect {
+            self.w.write(&LoginDisconnect {
                 reason: ComponentJson(Utf8("{\"text\":\"invalid state\"}")),
             });
             self.conn.state = NetworkState::Disconnect;
@@ -232,7 +242,7 @@ impl LoginHandler for Handler<'_> {
 
     fn cookie_response(&mut self, _: cookie::LoginCookieResponse<'_>) {
         debug!("unexpected cookie_response");
-        self.conn.send.write(&LoginDisconnect {
+        self.w.write(&LoginDisconnect {
             reason: ComponentJson(Utf8("{\"text\":\"not yet implemented\"}")),
         });
         self.conn.state = NetworkState::Disconnect;

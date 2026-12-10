@@ -292,7 +292,7 @@ impl Key {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "aes"))]
 mod ni {
     use core::arch::x86_64::*;
 

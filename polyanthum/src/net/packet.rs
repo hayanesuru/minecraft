@@ -4,18 +4,22 @@ use mser::{Error, Read, Reader, V21, Write, write_unchecked};
 
 pub struct PacketReader {
     key: Option<Key>,
+    zlib: bool,
     iv: [u8; 16],
     buf: Vec<u8>,
     pos: usize,
+    scratch: Vec<u8>,
 }
 
 impl PacketReader {
     pub fn new(buf: Vec<u8>) -> Self {
         Self {
             key: None,
+            zlib: false,
             iv: [0; 16],
             buf,
             pos: 0,
+            scratch: Vec::new(),
         }
     }
 
@@ -24,46 +28,80 @@ impl PacketReader {
         self.iv = key;
     }
 
-    pub fn read(&mut self, s: &mut [u8], mut h: impl super::H) -> Result<(), Error> {
+    pub fn enable_compress(&mut self) {
+        self.zlib = true;
+    }
+
+    pub fn read(
+        &mut self,
+        s: &mut [u8],
+        dec: &mut Decompressor,
+        mut h: impl super::H,
+    ) -> Result<(), Error> {
         if let Some(dec) = &self.key {
             dec.decode(&mut self.iv, s);
         }
+
         if !self.buf.is_empty() {
             self.buf.extend(&*s);
         }
         let slice = if self.buf.is_empty() {
             &*s
         } else {
-            unsafe { self.buf.get_unchecked(self.pos..) }
+            &self.buf[self.pos..]
         };
+        let total = slice.len();
 
         let mut r = Reader::new(slice);
         let take = loop {
-            let rest = unsafe { r.peek_slice_unchecked(r.len()) };
+            let before = r.len();
+            let consumed = total - before;
+
             let len = match read_v21_nonzero(&mut r) {
                 Ok(0) => return Err(Error),
                 Ok(x) => x as usize,
-                Err(_) => break slice.len() - rest.len(),
+                Err(_) => break consumed,
             };
             if !h.can_read() {
-                break slice.len() - rest.len();
+                break consumed;
             }
-            let Ok(f) = r.read_slice(len) else {
-                break slice.len() - rest.len();
+            let Ok(mut f) = r.read_slice(len) else {
+                break consumed;
             };
+
+            if self.zlib {
+                let mut fr = Reader::new(f);
+                let uncompressed = V21::read(&mut fr)?.0 as usize;
+                let body = unsafe { fr.peek_slice_unchecked(fr.len()) };
+                if uncompressed == 0 {
+                    f = body;
+                } else {
+                    if uncompressed > 1 << 23 {
+                        return Err(Error);
+                    }
+                    if uncompressed > self.scratch.len() {
+                        self.scratch.resize(uncompressed, 0);
+                    }
+                    if dec.decompress(body, &mut self.scratch[0..uncompressed]) != uncompressed {
+                        return Err(Error);
+                    }
+                    f = &self.scratch;
+                }
+            }
             h.handle(f)?;
         };
 
-        if self.buf.is_empty() {
-            unsafe {
-                self.buf.extend(s.get_unchecked(take..));
-            }
-        } else {
+        if !self.buf.is_empty() {
             self.pos += take;
             if self.buf.len() == self.pos {
                 self.buf.clear();
                 self.pos = 0;
+            } else if self.pos >= 262144 && self.pos * 2 >= self.buf.len() {
+                self.buf.drain(..self.pos);
+                self.pos = 0;
             }
+        } else {
+            self.buf.extend(&s[take..]);
         }
         Ok(())
     }
@@ -71,22 +109,28 @@ impl PacketReader {
 
 pub struct PacketWriter {
     key: Option<Key>,
+    zlib: bool,
+    threshold: usize,
     iv: [u8; 16],
     /// Bytes handed out by `flush`; never modified while a send is pending.
     buf: Vec<u8>,
     pos: usize,
     /// Bytes written since the last `flush`.
     next: Vec<u8>,
+    compress: Vec<u8>,
 }
 
 impl PacketWriter {
     pub fn new(buf: Vec<u8>) -> Self {
         Self {
             key: None,
+            zlib: false,
+            threshold: 0,
             iv: [0u8; 16],
             buf,
             pos: 0,
             next: Vec::new(),
+            compress: Vec::new(),
         }
     }
 
@@ -95,26 +139,69 @@ impl PacketWriter {
         self.iv = key;
     }
 
-    pub fn write<T: Id + Write + ?Sized>(&mut self, data: &T) {
-        let i = T::ID;
-        let i_len = i.len_s();
-        let d_len = data.len_s();
-        let f = V21(d_len as u32 + i_len as u32);
+    pub fn enable_compress(&mut self, threshold: i32) {
+        self.zlib = true;
+        self.threshold = if threshold < 0 {
+            usize::MAX
+        } else {
+            threshold as usize
+        };
+    }
+
+    pub fn write<T: Id + Write + ?Sized>(&mut self, data: &T, c: &mut Compressor) {
+        let id = T::ID;
+        let id_l = id.len_s();
+        let data_l = data.len_s();
+        let len = id_l + data_l;
+        let do_c = self.zlib && len >= self.threshold;
+        let zero = self.zlib;
+        let ff = len + zero as usize;
+        let f = V21(ff as u32);
         let f_len = f.len_s();
         let start = self.next.len();
-        self.next.reserve(d_len + f_len + i_len);
+        self.next.reserve(if do_c { len } else { f_len + ff });
+        if !do_c {
+            unsafe {
+                write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &f);
+                self.next.set_len(self.next.len() + f_len);
+                if zero {
+                    self.next.push(0);
+                }
+            }
+        }
+        let s = &mut self.next;
         unsafe {
-            write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &f);
-            self.next.set_len(self.next.len() + f_len);
-            write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &i);
-            self.next.set_len(self.next.len() + i_len);
-            write_unchecked(self.next.as_mut_ptr().add(self.next.len()), data);
-            self.next.set_len(self.next.len() + d_len);
+            write_unchecked(s.as_mut_ptr().add(s.len()), &id);
+            write_unchecked(s.as_mut_ptr().add(s.len() + id_l), data);
+            s.set_len(s.len() + len);
+        }
+        if do_c {
+            self.compress(len, c);
         }
         if let Some(enc) = &self.key {
-            enc.encode(&mut self.iv, unsafe {
-                self.next.get_unchecked_mut(start..)
-            });
+            enc.encode(&mut self.iv, &mut self.next[start..]);
+        }
+    }
+
+    fn compress(&mut self, len: usize, c: &mut Compressor) {
+        let start = self.next.len() - len;
+        if self.zlib {
+            self.compress.clear();
+            c.compress(&self.next[start..], &mut self.compress);
+            self.next.truncate(start);
+            let dl = V21(len as u32);
+            let dl_len = dl.len_s();
+            let payload = dl_len + self.compress.len();
+            let f = V21(payload as u32);
+            let f_len = f.len_s();
+            self.next.reserve(f_len + payload);
+            unsafe {
+                write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &f);
+                self.next.set_len(self.next.len() + f_len);
+                write_unchecked(self.next.as_mut_ptr().add(self.next.len()), &dl);
+                self.next.set_len(self.next.len() + dl_len);
+            }
+            self.next.extend(&self.compress);
         }
     }
 
@@ -131,7 +218,7 @@ impl PacketWriter {
             self.pos = 0;
             core::mem::swap(&mut self.buf, &mut self.next);
         }
-        unsafe { self.buf.get_unchecked(self.pos..) }
+        &self.buf[self.pos..]
     }
 
     pub fn on_write(&mut self, len: usize) {
@@ -167,4 +254,87 @@ fn read_v21_nonzero(buf: &mut Reader) -> Result<u32, Error> {
         p = 0;
     };
     Ok(p)
+}
+
+pub struct Compressor {
+    n: miniz_oxide::deflate::core::CompressorOxide,
+}
+
+impl Compressor {
+    pub fn new(level: i32) -> Self {
+        let flags = miniz_oxide::deflate::core::create_comp_flags_from_zip_params(
+            level,
+            miniz_oxide::DataFormat::Zlib.to_window_bits(),
+            miniz_oxide::deflate::core::CompressionStrategy::Default as i32,
+        );
+        Self {
+            n: miniz_oxide::deflate::core::CompressorOxide::new(flags),
+        }
+    }
+
+    fn compress(&mut self, input: &[u8], out: &mut Vec<u8>) -> bool {
+        use miniz_oxide::deflate::core::{TDEFLFlush, TDEFLStatus, compress};
+
+        if input.is_empty() {
+            return false;
+        }
+        let start = out.len();
+        out.resize(start + (input.len() / 2).max(4096), 0);
+        let mut pos = start;
+        let mut input = input;
+        self.n.reset();
+
+        loop {
+            let (status, bytes_in, bytes_out) =
+                compress(&mut self.n, input, &mut out[pos..], TDEFLFlush::Finish);
+            input = &input[bytes_in..];
+            pos += bytes_out;
+            match status {
+                TDEFLStatus::Done if input.is_empty() => {
+                    out.truncate(pos);
+                    return true;
+                }
+                TDEFLStatus::Okay => {
+                    out.resize(out.len() * 2, 0);
+                }
+                _ => {
+                    out.truncate(start);
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+pub struct Decompressor {
+    n: miniz_oxide::inflate::core::DecompressorOxide,
+}
+
+impl Decompressor {
+    pub fn new() -> Self {
+        Self {
+            n: miniz_oxide::inflate::core::DecompressorOxide::new(),
+        }
+    }
+
+    fn decompress(&mut self, input: &[u8], out: &mut [u8]) -> usize {
+        use miniz_oxide::inflate::core::{decompress, inflate_flags};
+
+        if input.is_empty() || out.is_empty() {
+            return 0;
+        }
+        self.n.init();
+        let (status, in_consumed, out_consumed) = decompress(
+            &mut self.n,
+            input,
+            out,
+            0,
+            inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+                | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+        );
+        match status {
+            miniz_oxide::inflate::TINFLStatus::Done if in_consumed == input.len() => out_consumed,
+            _ => 0,
+        }
+    }
 }
