@@ -18,7 +18,5 @@ uuid = { workspace = true }
 
 itoa = "1"
 ryu = "1"
-unicode_names2 = { version = "4", features = ["no_std"] }
 
 [build-dependencies]
-rand = "0"

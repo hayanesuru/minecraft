@@ -544,7 +544,13 @@ fn dec_quoted_str<'a>(n: &mut Reader, buf: &'a mut Vec<u8>, quote: u8) -> Result
         if n.read_byte()? != ESCAPE {
             break;
         }
-        let ch = escape_quoted(n)?;
+        let ch = match escape_quoted(n) {
+            Ok(x) => x,
+            Err(_) => {
+                buf.push(ESCAPE);
+                continue;
+            }
+        };
         let s = ch.encode_utf8(&mut tmp);
         buf.extend(s.as_bytes());
     }
@@ -573,25 +579,25 @@ fn escape_quoted(n: &mut Reader) -> Result<char, Error> {
             Some(x) => Ok(x),
             None => Err(Error),
         },
-        b'N' => unsafe {
-            if b'{' == n.peek_byte()? {
-                n.advance(1);
-                let ptr = n.memchr(b'}');
-                if !n.end_from(ptr) {
-                    let name = from_utf8_unchecked(n.read_slice_from(ptr)).trim_ascii();
-                    n.advance(1);
-                    if let Some(x) = unicode_names2::character(name) {
-                        Ok(x)
-                    } else {
-                        Err(Error)
-                    }
-                } else {
-                    Err(Error)
-                }
-            } else {
-                Err(Error)
-            }
-        },
+        // b'N' => unsafe {
+        //     if b'{' == n.peek_byte()? {
+        //         n.advance(1);
+        //         let ptr = n.memchr(b'}');
+        //         if !n.end_from(ptr) {
+        //             let name =
+        // from_utf8_unchecked(n.read_slice_from(ptr)).trim_ascii();
+        // n.advance(1);             if let Some(x) =
+        // unicode_names2::character(name) {                 Ok(x)
+        //             } else {
+        //                 Err(Error)
+        //             }
+        //         } else {
+        //             Err(Error)
+        //         }
+        //     } else {
+        //         Err(Error)
+        //     }
+        // },
         _ => Err(Error),
     }
 }
