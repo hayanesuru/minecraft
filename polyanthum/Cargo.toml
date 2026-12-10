@@ -44,7 +44,7 @@ md-5 = "0"
 base64 = "0"
 sha1 = "0"
 io-uring = { version = "0", features = ["io_safety"] }
-rsa = { version = "0.10.0-rc.20", features = ["pkcs1v15", "sha1"] }
+rsa = { version = "0.10", features = ["pkcs1v15", "sha1"] }
 
 rand = "0"
 ureq = { version = "3.6", features = [
@@ -57,7 +57,11 @@ rustls = { version = "0.23", default-features = false, features = [
 ] }
 rustls-rustcrypto = { version = "0.1.0-pre.0" }
 http = "1"
-chacha20 = { version = "0", features = ["rng"], default-features = false }
+chacha20 = { version = "0.10", features = [
+    "cipher",
+    "rng",
+    "xchacha",
+], default-features = false }
 curve25519-dalek = { version = "5", features = ["precomputed-tables"] }
 
 [target."cfg(windows)".dependencies]
