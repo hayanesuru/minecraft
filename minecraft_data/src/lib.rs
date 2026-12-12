@@ -1,5 +1,4 @@
 #![no_std]
-#![warn(clippy::shadow_reuse, clippy::use_self)]
 #![allow(non_camel_case_types, clippy::manual_map, non_upper_case_globals)]
 
 use core::hint::assert_unchecked;

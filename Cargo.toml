@@ -18,26 +18,34 @@ resolver = "3"
 
 [workspace.package]
 authors = ["hayanesuru <hayanesuru@outlook.jp>"]
-readme = "README.md"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/hayanesuru/minecraft"
+repository = "https://github.com/hayanesuru/polyanthum"
 edition = "2024"
-publish = ["hayane"]
+publish = false
 
 [workspace.dependencies]
-mser = { registry = "hayane", path = "mser", version = "4.1", default-features = false }
-mser_macro = { registry = "hayane", path = "mser_macro", version = "4.1", default-features = false }
-minecraft_data = { registry = "hayane", path = "minecraft_data", version = "4.2", default-features = false }
-haya_ecs = { registry = "hayane", path = "haya_ecs", version = "1" }
-haya_nbt = { registry = "hayane", path = "haya_nbt", version = "3" }
-haya_str = { registry = "hayane", path = "haya_str", version = "1" }
-haya_ident = { registry = "hayane", path = "haya_ident", version = "2" }
-haya_mutf8 = { registry = "hayane", path = "haya_mutf8", version = "1" }
-haya_math = { registry = "hayane", path = "haya_math", version = "2", default-features = false }
-haya_collection = { registry = "hayane", path = "haya_collection", version = "2" }
-haya_protocol = { registry = "hayane", path = "haya_protocol", version = "2" }
+mser = { path = "mser", version = "4.1", default-features = false }
+mser_macro = { path = "mser_macro", version = "4.1", default-features = false }
+minecraft_data = { path = "minecraft_data", version = "4.2", default-features = false }
+haya_ecs = { path = "haya_ecs", version = "0.0.0" }
+haya_nbt = { path = "haya_nbt", version = "0.0.0" }
+haya_str = { path = "haya_str", version = "0.0.0" }
+haya_ident = { path = "haya_ident", version = "0.0.0" }
+haya_mutf8 = { path = "haya_mutf8", version = "0.0.0" }
+haya_math = { path = "haya_math", version = "0.0.0", default-features = false }
+haya_collection = { path = "haya_collection", version = "0.0.0" }
+haya_protocol = { path = "haya_protocol", version = "0.0.0" }
 
 uuid = { version = "1", default-features = false }
+
+[workspace.lints.clippy]
+std_instead_of_alloc = "warn"
+std_instead_of_core = "warn"
+unwrap_in_result = "warn"
+unwrap_used = "warn"
+map_unwrap_or = "warn"
+shadow_reuse = "warn"
+use_self = "warn"
 
 [profile.dev]
 opt-level = 1

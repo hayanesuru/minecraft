@@ -145,7 +145,11 @@ pub fn serialize_enum(
     for attr in &input.attrs {
         if attr.path().is_ident("repr") {
             attr.parse_nested_meta(|meta| {
-                let path = meta.path.get_ident().unwrap();
+                let path = match meta.path.get_ident() {
+                    Some(x) => x,
+                    None => return Err(meta.error("no path")),
+                };
+
                 repr = Some(if !varint {
                     quote!(*self as #path)
                 } else if len > u32::MAX as usize {

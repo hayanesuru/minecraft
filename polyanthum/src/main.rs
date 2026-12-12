@@ -1,10 +1,3 @@
-#![warn(
-    clippy::std_instead_of_core,
-    clippy::std_instead_of_alloc,
-    clippy::shadow_reuse,
-    clippy::unwrap_used
-)]
-
 use crate::signal::running;
 
 extern crate alloc;

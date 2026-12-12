@@ -263,7 +263,7 @@ unsafe fn encrypt128([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p]: [u8; 16],
 pub struct Key([u32; 44]);
 
 impl Key {
-    pub fn new(o: [u8; 16]) -> Key {
+    pub fn new(o: [u8; 16]) -> Self {
         let mut x = [0u32; 44];
         for i in 0..4 {
             x[i] = u32::from_le_bytes([o[4 * i], o[4 * i + 1], o[4 * i + 2], o[4 * i + 3]]);
@@ -283,11 +283,11 @@ impl Key {
 
         #[cfg(not(all(target_arch = "x86_64", target_feature = "aes")))]
         {
-            Key(x)
+            Self(x)
         }
         #[cfg(all(target_arch = "x86_64", target_feature = "aes"))]
         unsafe {
-            Key::load(x)
+            Self::load(x)
         }
     }
 }

@@ -80,7 +80,10 @@ pub fn deserialize_enum(
     for attr in &input.attrs {
         if attr.path().is_ident("repr") {
             attr.parse_nested_meta(|meta| {
-                let path = meta.path.get_ident().unwrap();
+                let path = match meta.path.get_ident() {
+                    Some(x) => x,
+                    None => return Err(meta.error("no path")),
+                };
                 let lit = syn::LitInt::new(
                     itoa::Buffer::new().format(len),
                     proc_macro2::Span::call_site(),

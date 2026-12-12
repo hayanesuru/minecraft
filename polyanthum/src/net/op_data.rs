@@ -5,7 +5,7 @@ pub struct OpData {
 }
 
 impl OpData {
-    pub const NONE: Self = OpData {
+    pub const NONE: Self = Self {
         n: u64::MAX,
         w: false,
     };

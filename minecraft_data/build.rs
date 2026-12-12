@@ -1,4 +1,5 @@
 #![warn(clippy::shadow_reuse, clippy::use_self)]
+#![allow(clippy::unwrap_used, clippy::unwrap_in_result)]
 
 use core::iter::repeat_n;
 use core::num::NonZeroUsize;
@@ -51,8 +52,8 @@ fn read(buf: &mut Vec<u8>, path: PathBuf) -> usize {
         _ => (),
     }
     let mut file = std::fs::File::open(path).unwrap();
-    let size = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
-    buf.try_reserve_exact(size).unwrap();
+    let size = file.metadata().map(|m| m.len() as usize);
+    buf.try_reserve_exact(size.unwrap_or_default()).unwrap();
     std::io::Read::read_to_end(&mut file, buf).unwrap()
 }
 

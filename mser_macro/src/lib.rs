@@ -1,6 +1,6 @@
 #![recursion_limit = "128"]
 #![no_std]
-#![warn(clippy::shadow_reuse, clippy::use_self)]
+#![allow(clippy::unwrap_used)]
 
 extern crate alloc;
 

@@ -1,5 +1,4 @@
 #![no_std]
-#![warn(clippy::shadow_reuse, clippy::use_self)]
 
 use core::mem::transmute;
 use core::ptr::copy_nonoverlapping;

@@ -6,9 +6,12 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
 categories = ["no-std", "encoding"]
 readme = "README.md"
+
+[lints]
+workspace = true
 
 [features]
 

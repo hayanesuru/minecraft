@@ -1,5 +1,4 @@
 #![no_std]
-#![warn(clippy::shadow_reuse, clippy::use_self)]
 
 extern crate alloc;
 
@@ -120,10 +119,10 @@ impl SparseSet {
 
     #[inline]
     pub fn contains(&self, entity: Entity) -> bool {
-        self.sparse
-            .get(entity.index as usize)
-            .map(|x| !x.is_none())
-            .unwrap_or(false)
+        match self.sparse.get(entity.index as usize) {
+            Some(x) => !x.is_none(),
+            None => false,
+        }
     }
 
     #[inline]

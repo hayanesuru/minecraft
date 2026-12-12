@@ -1,5 +1,4 @@
 #![no_std]
-#![warn(clippy::shadow_reuse, clippy::use_self)]
 
 use crate::inventory::HumanoidArm;
 use alloc::borrow::ToOwned;
@@ -849,6 +848,7 @@ impl haya_nbt::Deserialize for Identifier {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NetworkPayload<'a>(pub Map<'a, Ident<'a>, List<'a, V32>>);
 
+#[allow(clippy::unwrap_used)]
 const fn key(n: &'static str) -> StringTag {
     StringTag::from_ascii_nonzero(n.as_bytes()).unwrap()
 }

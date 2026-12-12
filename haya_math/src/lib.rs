@@ -1,5 +1,4 @@
 #![cfg_attr(not(feature = "std"), no_std)]
-#![warn(clippy::shadow_reuse, clippy::use_self)]
 
 use mser::{Error, Read, Reader, V21, V32, Write, Writer};
 
